@@ -5,7 +5,7 @@ import pytest
 
 from curate import textnorm
 from curate.common import load_config, segment_id
-from curate.export import split_of
+from curate.export import assign_splits, split_of
 from curate.lid import candidates, constrain
 from curate.segment import FRAME_S, cluster, cut_segments
 from curate.validate import judge, pick_language, rate_bands
@@ -303,3 +303,38 @@ def test_audited_language_uses_its_calibrated_threshold():
     assert r["decision"] == "accept"
     r = judge(SEG, LID | {"lid_lang": "kn"}, "kn", TA, TA, 0.3, 0.9, None, cfg)
     assert "asr_partial_agreement" in r["reasons"]
+
+
+def test_splits_give_every_language_dev_and_test_without_dividing_a_call():
+    rows = []
+    for lang in ("kn", "gu"):
+        for call in range(4):
+            rows += [
+                {
+                    "_group": f"{lang}-call{call}",
+                    "language": lang,
+                    "decision": "accept",
+                    "duration_s": 600.0,
+                }
+            ] * 3
+        for clip in range(10):
+            rows.append(
+                {
+                    "_group": f"{lang}-clip{clip}",
+                    "language": lang,
+                    "decision": "accept",
+                    "duration_s": 5.0,
+                }
+            )
+    splits = assign_splits(rows, 0.1, 0.1)
+    for lang in ("kn", "gu"):
+        mine = {s for g, s in splits.items() if g.startswith(lang)}
+        assert {"train", "dev", "test"} <= mine
+    assert splits == assign_splits(rows, 0.1, 0.1)
+
+
+def test_minority_language_in_a_call_goes_to_review():
+    lid = LID | {"lid_lang": "te", "lid_prior": "call", "lid_candidates": ["ta", "te"]}
+    te = "ఇంటీరియర్ వర్క్ లా ఎప్పుడి పోచ్చు సరే"
+    r = judge(SEG, lid, "te", te, te, 0.0, 0.9, None, CFG)
+    assert r["decision"] == "review" and "minority_language_in_call" in r["reasons"]

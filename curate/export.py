@@ -29,6 +29,42 @@ LID_MODEL = "speechbrain/lang-id-voxlingua107-ecapa"
 PRIMARY_ASR = "gnani prisma v2.5 (REST /stt/v3)"
 
 
+def assign_splits(rows: list[dict[str, Any]], dev: float, test: float) -> dict[str, str]:
+    """Call-level splits, stratified by language: every language gets dev and test audio.
+
+    A call (or a stand-alone clip) is never divided. Each group belongs to the language with
+    most of its accepted audio. Per language, groups are visited in hash order (stable across
+    runs) and added to test, then dev, until each holds its share of that language's hours,
+    skipping any group that would overshoot its target by half; the rest is train."""
+    hours: dict[str, dict[str, float]] = defaultdict(lambda: defaultdict(float))
+    for r in rows:
+        if r["decision"] == "accept":
+            hours[r["_group"]][r["language"]] += r["duration_s"]
+    by_lang: dict[str, list[tuple[str, float]]] = defaultdict(list)
+    for group, langs in hours.items():
+        lang = max(langs, key=langs.get)
+        by_lang[lang].append((group, sum(langs.values())))
+    split: dict[str, str] = {}
+    for groups in by_lang.values():
+        total = sum(h for _, h in groups)
+        order = sorted(groups, key=lambda g: hashlib.sha256(g[0].encode()).hexdigest())
+        for name, share in (("test", test), ("dev", dev)):
+            target, got = share * total, 0.0
+            for group, h in order:
+                if group in split or got >= target:
+                    continue
+                if got + h <= 1.5 * target:
+                    split[group] = name
+                    got += h
+            if got == 0:  # every group is too big: take the smallest one left
+                rest = [g for g in order if g[0] not in split]
+                if len(rest) > 1:
+                    split[min(rest, key=lambda g: g[1])[0]] = name
+        for group, _ in order:
+            split.setdefault(group, "train")
+    return split
+
+
 def split_of(group: str, dev: float, test: float) -> str:
     """Deterministic split from a hash of the call: stable across runs and machines."""
     u = int(hashlib.sha256(group.encode()).hexdigest()[:8], 16) / 0xFFFFFFFF
@@ -96,9 +132,7 @@ def build_rows(work: Path, cfg: dict) -> list[dict[str, Any]]:
                 "clipped_share": seg["clipped_share"],
                 "chars_per_speech_s": v["chars_per_speech_s"],
                 "pii": v["pii"],
-                "split": split_of(group, cfg["split"]["dev_share"], cfg["split"]["test_share"])
-                if v["decision"] == "accept"
-                else None,
+                "_group": group,
                 "provenance": {
                     "config_sha": cfg["_hash"],
                     "vad": VAD_MODEL,
@@ -205,6 +239,10 @@ def dataset_card(stats: dict[str, Any], cfg: dict) -> str:
 
 def export(work: Path, out: Path, cfg: dict) -> None:
     rows = build_rows(work, cfg)
+    splits = assign_splits(rows, cfg["split"]["dev_share"], cfg["split"]["test_share"])
+    for r in rows:
+        group = r.pop("_group")
+        r["split"] = splits.get(group) if r["decision"] == "accept" else None
     if (out / "audio").exists():
         shutil.rmtree(out / "audio")
     for r in rows:

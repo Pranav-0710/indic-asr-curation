@@ -124,6 +124,11 @@ def judge(
         soft.append("language_overruled_by_asr")
     if lid["lid_outside_set"]:
         soft.append("language_switch")
+    if lid.get("lid_prior") == "call" and lang != lid["lid_candidates"][0]:
+        # Not the call's main language. Real switches happen, but on the sample these were
+        # mostly a related language's script for the same words (Tamil heard, Telugu written,
+        # and both ASRs agreeing on the transliteration), which agreement cannot catch.
+        soft.append("minority_language_in_call")
     if seg["clipped_share"] > v["max_clipped_share"]:
         soft.append("clipping")
     if seg["snr_db"] < v["min_snr_db"]:
