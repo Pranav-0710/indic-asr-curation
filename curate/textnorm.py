@@ -59,22 +59,24 @@ def wer(ref: str, hyp: str) -> float:
     return edit_distance(a, b) / max((len(a) + len(b)) / 2, 1)
 
 
-def script_shares(text: str, blocks: dict[str, tuple[int, int]]) -> dict[str, float]:
-    """Share of letters in each script block, plus 'latin' and 'other'."""
+def script_profile(text: str, block: tuple[int, int] | None) -> tuple[float, float, int]:
+    """(share of letters in the language's own block, Latin share, number of letters).
+
+    Measured against the language's *own* range, so languages sharing a script (Hindi and
+    Marathi in Devanagari) each get full credit. Digits are not letters: a transcript that is
+    only a number has no script evidence either way."""
     letters = [
         ch for ch in unicodedata.normalize("NFC", text) if unicodedata.category(ch)[0] in "LM"
     ]
     if not letters:
-        return {}
-    counts: dict[str, int] = {}
-    for ch in letters:
-        cp = ord(ch)
-        if ch.isascii():
-            key = "latin"
-        else:
-            key = next((name for name, (lo, hi) in blocks.items() if lo <= cp <= hi), "other")
-        counts[key] = counts.get(key, 0) + 1
-    return {k: v / len(letters) for k, v in counts.items()}
+        return 0.0, 0.0, 0
+    latin = sum(ch.isascii() for ch in letters)
+    if block is None:  # English: its own script is Latin
+        own = latin
+    else:
+        lo, hi = block
+        own = sum(lo <= ord(ch) <= hi for ch in letters)
+    return own / len(letters), latin / len(letters), len(letters)
 
 
 def max_repeat_run(text: str) -> int:
@@ -94,10 +96,15 @@ def max_repeat_run(text: str) -> int:
 
 
 def compression_ratio(text: str) -> float:
-    """Bytes over zlib-compressed bytes: loops ('ok ok ok ...') compress far better than speech."""
-    data = normalize(text).encode()
-    if len(data) < 24:
+    """Characters over zlib-compressed size: loops ('ok ok ok ...') compress far better than
+    speech. Each distinct character is first mapped to one byte, because UTF-8 spends three
+    bytes per Indic character with a shared lead byte, which alone pushes natural Kannada past
+    the ratio of an English loop."""
+    norm = normalize(text)
+    if len(norm) < 24:
         return 1.0
+    alphabet: dict[str, int] = {}
+    data = bytes(alphabet.setdefault(ch, len(alphabet) % 256) for ch in norm)
     return len(data) / len(zlib.compress(data))
 
 

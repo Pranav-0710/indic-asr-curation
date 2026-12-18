@@ -78,7 +78,9 @@ def identify(work: Path, cfg: dict) -> list[dict[str, Any]]:
     import soundfile as sf
 
     lc = cfg["lid"]
-    supported = set(cfg["languages"])
+    # Languages a segment may be *labelled* with: both transcribers must know them. English is
+    # not a label here: English inside Indic calls is code-mixing, recorded as latin_share.
+    supported = {k for k, x in cfg["languages"].items() if x.get("label", True)}
     segments = read_jsonl(work / "segments.jsonl")
     lid = LanguageId(work.parent / "models" / "lid")
     post: dict[str, dict[str, float]] = {}
@@ -115,6 +117,8 @@ def identify(work: Path, cfg: dict) -> list[dict[str, Any]]:
                 supported,
             )
             prior = "call"
+            if not allowed:  # e.g. a call of hold music: nothing supported in any top-5 vote
+                allowed, prior = corpus_langs, "corpus"
         lang, conf, second = constrain(p, allowed)
         raw_lang, raw_p = max(p.items(), key=lambda kv: kv[1])
         rows.append(

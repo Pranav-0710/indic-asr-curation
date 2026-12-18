@@ -53,17 +53,21 @@ def prisma_transcribe(path: Path, lang: str, limiter: RateLimiter, retries: int 
     key = os.environ["GNANI_API_KEY"]
     for attempt in range(retries):
         limiter.wait()
-        with path.open("rb") as f:
-            resp = requests.post(
-                PRISMA_URL,
-                headers={"X-API-Key-ID": key},
-                files={"audio_file": (path.name, f, "audio/wav")},
-                data={"language_code": lang},
-                timeout=60,
-            )
+        try:
+            with path.open("rb") as f:
+                resp = requests.post(
+                    PRISMA_URL,
+                    headers={"X-API-Key-ID": key},
+                    files={"audio_file": (path.name, f, "audio/wav")},
+                    data={"language_code": lang},
+                    timeout=60,
+                )
+        except requests.RequestException:  # timeout, reset: transient, retry with backoff
+            time.sleep(2**attempt)
+            continue
         if resp.status_code == 200:
-            body = resp.json()
-            return (body.get("transcript") or "").strip()
+            # An empty transcript is a valid answer (Prisma heard no words); validation decides.
+            return (resp.json().get("transcript") or "").strip()
         if resp.status_code in (429, 500, 502, 503, 504):
             time.sleep(2**attempt)
             continue
@@ -174,7 +178,7 @@ class Checker:
         best, idx = logp.max(dim=-1)
         tokens, probs, prev = [], [], -1
         for t, i in enumerate(idx.tolist()):
-            if i != prev and i != self.blank:
+            if i != prev and i != self.blank and not self.vocab[lang][i].startswith("<"):
                 tokens.append(self.vocab[lang][i])
                 probs.append(float(best[t].exp()))
             prev = i
@@ -198,8 +202,10 @@ def run_checker(work: Path, cfg: dict) -> None:
         if row["lid_conf"] < cfg["lid"]["accept_conf"] and row["lid_runner_up"]:
             wanted.append(row["lid_runner_up"])
         jobs += [(row["segment_id"], c) for c in wanted if (row["segment_id"], c) not in done]
-    print(f"checker: {len(jobs)} transcriptions to run", flush=True)
     checker = Checker()
+    unknown = sorted({c for _, c in jobs if c not in checker.masks})
+    jobs = [(sid, c) for sid, c in jobs if c in checker.masks]
+    print(f"checker: {len(jobs)} transcriptions to run; no checker model for {unknown}", flush=True)
     started = time.perf_counter()
     audio_s = 0.0
     for i, (sid, code) in enumerate(jobs):

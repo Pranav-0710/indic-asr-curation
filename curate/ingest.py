@@ -57,9 +57,14 @@ def ingest(src: Path, work: Path, cfg: dict) -> list[dict[str, Any]]:
     cache.mkdir(parents=True, exist_ok=True)
     rows = []
     files = sorted(p for p in src.rglob("*") if p.suffix.lower() in AUDIO_EXT)
+    seen: dict[str, str] = {}
     for path in files:
-        info = audio.probe(path)
         sha = audio.sha256(path)
+        if sha in seen:  # byte-identical copy: same audio, would duplicate every segment
+            print(f"ingest {path.name}: duplicate of {seen[sha]}, skipped", flush=True)
+            continue
+        seen[sha] = path.name
+        info = audio.probe(path)
         x = audio.decode(path, rate=rate)  # keeps every channel
         np.save(cache / f"{sha[:16]}.npy", x)
         # Bandwidth at the file's own rate (first 120 s), mono: the 16 kHz copy would hide it.

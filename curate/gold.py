@@ -32,20 +32,25 @@ GOOD = {"correct", "minor"}
 
 def sample(work: Path, lang: str, n: int, seed: int = 7) -> Path:
     rows = [
-        r for r in read_jsonl(work / "validated.jsonl") if r["language"] == lang and r["transcript"]
+        r
+        for r in read_jsonl(work / "validated.jsonl")
+        if r["language"] == lang and r["transcript"] and r["asr_cer"] is not None
     ]
     segs = {s["segment_id"]: s for s in read_jsonl(work / "segments.jsonl")}
     rng = random.Random(seed)
-    picked = []
+    picked: list[dict] = []
+    weights: dict[str, float] = {}
     per_bin = max(1, n // len(BINS))
     for lo, hi in BINS:
         pool = [r for r in rows if lo <= r["asr_cer"] < hi]
         rng.shuffle(pool)
-        picked += pool[:per_bin]
-    rest = [r for r in rows if r not in picked]
-    rng.shuffle(rest)
-    picked += rest[: max(0, n - len(picked))]
-    rng.shuffle(picked)  # bins must not be visible from the order
+        chosen = pool[:per_bin]
+        # Each audited segment stands for pool/len(chosen) real ones: calibration reweights
+        # by this, so equal-size strata do not distort precision on the real population.
+        for r in chosen:
+            weights[r["segment_id"]] = len(pool) / len(chosen)
+        picked += chosen
+    rng.shuffle(picked)  # strata must not be visible from the order
 
     out = work / "gold" / lang
     (out / "audio").mkdir(parents=True, exist_ok=True)
@@ -55,9 +60,7 @@ def sample(work: Path, lang: str, n: int, seed: int = 7) -> Path:
         shutil.copyfile(work / "segments" / f"{sid}.wav", out / "audio" / f"{sid}.wav")
         items.append({"id": sid, "text": r["transcript"], "dur": segs[sid]["duration_s"]})
     (out / "index.html").write_text(page(lang, items), encoding="utf-8")
-    (out / "sample.json").write_text(
-        json.dumps([r["segment_id"] for r in picked]), encoding="utf-8"
-    )
+    (out / "sample.json").write_text(json.dumps(weights, indent=1), encoding="utf-8")
     print(f"gold: {len(items)} {lang} segments -> {out / 'index.html'}")
     return out / "index.html"
 
@@ -132,43 +135,47 @@ render();
 
 def calibrate(work: Path, labels_path: Path, target: float) -> dict:
     labels = json.loads(labels_path.read_text(encoding="utf-8"))
+    weights_path = labels_path.parent / "sample.json"
+    if not weights_path.exists():
+        weights_path = work / "gold" / labels_path.stem.removeprefix("labels_") / "sample.json"
+    weights = json.loads(weights_path.read_text(encoding="utf-8"))
     rows = {r["segment_id"]: r for r in read_jsonl(work / "validated.jsonl")}
     pts = [
         (
             rows[sid]["asr_cer"],
             lab["verdict"] in GOOD,
             rows[sid]["decision"],
-            rows[sid]["hard_reasons"],
             lab["verdict"],
+            weights.get(sid, 1.0),
         )
         for sid, lab in labels.items()
-        if lab.get("verdict") and sid in rows
+        if lab.get("verdict") and sid in rows and rows[sid]["asr_cer"] is not None
     ]
     if not pts:
         raise SystemExit("no labelled segments")
-    total_good = sum(g for _, g, *_ in pts)
+    total_good = sum(w for _, g, _, _, w in pts if g)
     table = []
     for t in [0.02, 0.05, 0.08, 0.1, 0.12, 0.15, 0.2, 0.25, 0.3, 0.4, 0.5, 0.6]:
-        kept = [g for c, g, *_ in pts if c <= t]
-        prec = sum(kept) / len(kept) if kept else float("nan")
+        kept = [(g, w) for c, g, _, _, w in pts if c <= t]
+        mass = sum(w for _, w in kept)
+        good = sum(w for g, w in kept if g)
         table.append(
             {
                 "cer_max": t,
-                "kept": len(kept),
-                "precision": round(prec, 3),
-                "yield": round(sum(kept) / total_good, 3) if total_good else 0.0,
+                "audited": len(kept),
+                "precision": round(good / mass, 3) if mass else None,
+                "yield": round(good / total_good, 3) if total_good else 0.0,
             }
         )
-    ok = [row for row in table if row["kept"] >= 5 and row["precision"] >= target]
+    ok = [r for r in table if r["audited"] >= 5 and (r["precision"] or 0) >= target]
     chosen = max(ok, key=lambda r: r["cer_max"]) if ok else None
-    # How did the full pipeline (not just CER) do on the audited sample?
+    # The full pipeline (every rule, not just CER) against the human, unweighted counts.
     confusion: dict[str, dict[str, int]] = {}
-    for _, good, decision, _, _ in pts:
+    verdicts: dict[str, int] = {}
+    for _, good, decision, verdict, _ in pts:
         cell = confusion.setdefault(decision, {"human_good": 0, "human_bad": 0})
         cell["human_good" if good else "human_bad"] += 1
-    verdicts: dict[str, int] = {}
-    for *_, v in pts:
-        verdicts[v] = verdicts.get(v, 0) + 1
+        verdicts[verdict] = verdicts.get(verdict, 0) + 1
     report = {
         "labelled": len(pts),
         "verdicts": verdicts,
@@ -176,6 +183,7 @@ def calibrate(work: Path, labels_path: Path, target: float) -> dict:
         "table": table,
         "chosen_accept_cer": chosen["cer_max"] if chosen else None,
         "pipeline_vs_human": confusion,
+        "note": "precision and yield weighted by inverse sampling fraction per CER stratum",
     }
     out = labels_path.with_name(labels_path.stem + "_calibration.json")
     out.write_text(json.dumps(report, indent=2), encoding="utf-8")

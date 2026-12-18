@@ -40,9 +40,18 @@ def segment_id(source_sha: str, channel: int, start_s: float, end_s: float) -> s
 
 
 def read_jsonl(path: Path) -> list[dict[str, Any]]:
+    """All rows; a torn last line (process killed mid-append) is dropped, so resuming works."""
     if not path.exists():
         return []
-    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line]
+    lines = [line for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    rows = []
+    for i, line in enumerate(lines):
+        try:
+            rows.append(json.loads(line))
+        except json.JSONDecodeError:
+            if i != len(lines) - 1:
+                raise
+    return rows
 
 
 def iter_jsonl(path: Path) -> Iterator[dict[str, Any]]:

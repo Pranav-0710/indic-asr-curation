@@ -33,7 +33,7 @@ languages:                     # VoxLingua107 code -> Prisma code, script block
   ml: {prisma: ml-IN, script: [0x0D00, 0x0D7F], name: Malayalam}
   mr: {prisma: mr-IN, script: [0x0900, 0x097F], name: Marathi}
   pa: {prisma: pa-IN, script: [0x0A00, 0x0A7F], name: Punjabi}
-  en: {prisma: en-IN, script: [0x0041, 0x007A], name: English}
+  en: {prisma: en-IN, script: [0x0041, 0x007A], name: English, label: false}
 
 asr:
   prisma_concurrency: 6
@@ -48,7 +48,7 @@ validate:
   max_clipped_share: 0.005
   max_digital_silence_share: 0.25
   min_snr_db: 15
-  max_overlap_ratio: 0.10     # mono calls: share of the segment where two people talk at once
+  max_overlap_ratio: 0.10     # dual-channel: share of the segment where both sides talk
   script_min_share: 0.60      # letters in the language's own script (the rest may be English)
   code_mixed_latin_share: 0.10
   rate_mad_k_review: 3.0      # characters per second outside median +/- k*MAD of its language

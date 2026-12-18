@@ -30,23 +30,32 @@ from .asr import latest
 from .common import read_jsonl, write_jsonl
 
 
-def pick_language(sid: str, lid: dict, prisma: dict, checker: dict) -> tuple[str, str, str, float]:
-    """The language whose two transcripts agree best: (lang, prisma text, checker text, cer).
+def pick_language(
+    sid: str, lid: dict, prisma: dict, checker: dict
+) -> tuple[str, str, str, float | None, bool]:
+    """(language, Prisma text, checker text, CER or None, results missing).
 
-    The LID decision wins ties, so the ASR vote only overturns it with real evidence."""
-    options = [lid["lid_lang"]] + ([lid["lid_runner_up"]] if lid["lid_runner_up"] else [])
-    best: tuple[str, str, str, float] | None = None
-    for lang in options:
-        p, c = prisma.get((sid, lang)), checker.get((sid, lang))
+    LID's language is kept unless the runner-up was transcribed by both systems and agrees
+    clearly better (by more than 0.05 CER): the ASR vote overturns LID only with evidence.
+    CER is None when the checker has no result (or does not know the language), so a missing
+    comparison is never mistaken for a disagreement."""
+
+    def candidate(lang: str) -> tuple[str, str, str, float | None] | None:
+        p = prisma.get((sid, lang))
         if p is None:
-            continue
-        ctext = c["text"] if c else ""
-        score = textnorm.cer(p["text"], ctext) if c else 1.0
-        if best is None or score < best[3] - 0.05:
-            best = (lang, p["text"], ctext, score)
-    if best is None:
-        return lid["lid_lang"], "", "", 1.0
-    return best
+            return None
+        c = checker.get((sid, lang))
+        if c is None:
+            return lang, p["text"], "", None
+        return lang, p["text"], c["text"], textnorm.cer(p["text"], c["text"])
+
+    first = candidate(lid["lid_lang"])
+    if first is None:
+        return lid["lid_lang"], "", "", None, True
+    runner = candidate(lid["lid_runner_up"]) if lid["lid_runner_up"] else None
+    if runner and first[3] is not None and runner[3] is not None and runner[3] < first[3] - 0.05:
+        return (*runner, False)
+    return (*first, False)
 
 
 def judge(
@@ -55,19 +64,20 @@ def judge(
     lang: str,
     prisma_text: str,
     checker_text: str,
-    agreement: float,
+    agreement: float | None,
     checker_conf: float | None,
     rate_band: tuple[float, float, float] | None,
     cfg: dict,
+    missing: bool = False,
 ) -> dict[str, Any]:
     v = cfg["validate"]
     hard: list[str] = []
     soft: list[str] = []
-    blocks = {k: tuple(x["script"]) for k, x in cfg["languages"].items() if k != "en"}
+    block = None if lang == "en" else tuple(cfg["languages"][lang]["script"])
     letters = textnorm.letter_count(prisma_text)
-    shares = textnorm.script_shares(prisma_text, blocks)
-    own_script = shares.get(lang, 0.0) if lang != "en" else shares.get("latin", 0.0)
-    latin = shares.get("latin", 0.0)
+    own_script, latin, alpha = textnorm.script_profile(prisma_text, block)
+    compared = agreement is not None
+    cer_value = agreement if compared else 1.0
     cps = letters / max(seg["duration_s"] * max(seg["speech_ratio"], 0.05), 0.1)
     repeat = textnorm.max_repeat_run(prisma_text)
     compress = textnorm.compression_ratio(prisma_text)
@@ -77,7 +87,9 @@ def judge(
         hard.append("too_short")
     if seg["speech_ratio"] == 0:
         hard.append("no_speech")
-    if not letters:
+    if missing:
+        soft.append("asr_missing")  # the run is incomplete, not the data bad: rerun asr
+    elif not letters:
         hard.append("empty_transcript")
     elif seg["speech_ratio"] < 0.15 and letters > 10:
         hard.append("text_over_silence")
@@ -85,9 +97,9 @@ def judge(
         hard.append("digital_silence")
     if repeat >= v["max_repeat_run"] or compress > v["max_compression_ratio"]:
         hard.append("repetition_loop")
-    if letters and agreement > v["reject_cer"]:
+    if letters and compared and cer_value > v["reject_cer"]:
         hard.append("asr_disagree")
-    if letters and own_script < 0.3 and latin < 0.6:
+    if alpha and own_script < 0.3 and latin < 0.6:
         hard.append("wrong_script")
     if rate_band and letters:
         med, mad, _ = rate_band
@@ -95,9 +107,11 @@ def judge(
             hard.append("rate_implausible")
 
     # --- soft: a person should look ---
-    if letters and v["accept_cer"] < agreement <= v["reject_cer"]:
+    if letters and compared and v["accept_cer"] < cer_value <= v["reject_cer"]:
         soft.append("asr_partial_agreement")
-    if letters and 0.3 <= own_script < v["script_min_share"] and latin < 0.6:
+    if letters and not compared and not missing:
+        soft.append("no_second_opinion")  # checker lacks this language: a person must confirm
+    if alpha and 0.3 <= own_script < v["script_min_share"] and latin < 0.6:
         soft.append("script_mixed")
     if rate_band and letters:
         med, mad, _ = rate_band
@@ -115,8 +129,6 @@ def judge(
         soft.append("low_snr")
     if seg["speech_ratio"] < v["min_speech_ratio"]:
         soft.append("little_speech")
-    if seg["overlap_ratio"] > v["max_overlap_ratio"]:
-        soft.append("overlap")
     if seg.get("crosstalk_ratio") and seg["crosstalk_ratio"] > v["max_overlap_ratio"]:
         soft.append("crosstalk")
     if seg["hard_cut"]:
@@ -130,13 +142,13 @@ def judge(
     # agreeing, long, clean segments with one doubt outrank short ones with five.
     priority = 0.0
     if decision == "review":
-        priority = round(seg["duration_s"] * (1 - min(agreement, 1.0)) / len(soft), 3)
+        priority = round(seg["duration_s"] * (1 - min(cer_value, 1.0)) / len(soft), 3)
     return {
         "segment_id": seg["segment_id"],
         "language": lang,
         "transcript": prisma_text.strip(),
         "checker_transcript": checker_text.strip(),
-        "asr_cer": round(agreement, 3),
+        "asr_cer": round(agreement, 3) if compared else None,
         "asr_wer": round(textnorm.wer(prisma_text, checker_text), 3),
         "checker_confidence": checker_conf,
         "script_share": round(own_script, 3),
@@ -183,9 +195,9 @@ def validate_all(work: Path, cfg: dict) -> list[dict[str, Any]]:
     # Pass 1: the speaking-rate band of each language, from segments the two systems agree on.
     samples = []
     for seg in segments:
-        lang, ptext, _, agreement = picked[seg["segment_id"]]
+        lang, ptext, _, agreement, _ = picked[seg["segment_id"]]
         letters = textnorm.letter_count(ptext)
-        if letters:
+        if letters and agreement is not None:
             cps = letters / max(seg["duration_s"] * max(seg["speech_ratio"], 0.05), 0.1)
             samples.append((lang, cps, agreement <= cfg["validate"]["accept_cer"]))
     bands = rate_bands(samples)
@@ -193,9 +205,11 @@ def validate_all(work: Path, cfg: dict) -> list[dict[str, Any]]:
     rows = []
     for seg in segments:
         sid = seg["segment_id"]
-        lang, ptext, ctext, agreement = picked[sid]
+        lang, ptext, ctext, agreement, missing = picked[sid]
         conf = checker.get((sid, lang), {}).get("confidence")
-        rows.append(judge(seg, lid[sid], lang, ptext, ctext, agreement, conf, bands.get(lang), cfg))
+        rows.append(
+            judge(seg, lid[sid], lang, ptext, ctext, agreement, conf, bands.get(lang), cfg, missing)
+        )
     write_jsonl(work / "validated.jsonl", rows)
     counts: dict[str, int] = defaultdict(int)
     for r in rows:

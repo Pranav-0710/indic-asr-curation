@@ -8,7 +8,7 @@ from curate.common import load_config, segment_id
 from curate.export import split_of
 from curate.lid import candidates, constrain
 from curate.segment import FRAME_S, cut_segments
-from curate.validate import judge, rate_bands
+from curate.validate import judge, pick_language, rate_bands
 
 CFG = load_config()
 
@@ -63,12 +63,20 @@ def test_long_turn_split_at_longest_pause_below_max():
     assert abs(cuts[0].end * FRAME_S - 18.15) < 0.02  # cut in the 1 s pause, not the 0.4 s one
 
 
-def test_unbroken_speech_over_max_is_hard_cut():
+def test_unbroken_speech_over_max_is_hard_cut_on_both_sides():
     n = 5000
     spk = frames([(0, 45)], n, 0, -1, int)
     cuts = cut(spk, spk >= 0)
-    assert any(c.hard_cut for c in cuts)
-    assert all((c.end - c.start) * FRAME_S <= 20.0 + 0.31 for c in cuts)
+    assert len(cuts) == 3 and all(c.hard_cut for c in cuts)  # every piece touches a cut
+    assert all((c.end - c.start) * FRAME_S <= 20.0 + 1e-9 for c in cuts)
+
+
+def test_padding_never_reaches_the_neighbouring_piece():
+    n = 4000
+    spk = frames([(0, 15), (15.1, 30)], n, 0, -1, int)  # split point is a 0.1 s pause
+    cuts = cut(spk, spk >= 0, merge_gap_s=0.5)
+    assert len(cuts) == 2
+    assert cuts[0].end <= cuts[1].start
 
 
 def test_overlap_is_cut_out():
@@ -103,10 +111,60 @@ def test_repetition_detected():
     assert textnorm.compression_ratio("हाँ जी " * 30) > 2.4
 
 
-def test_script_shares():
-    blocks = {k: tuple(v["script"]) for k, v in CFG["languages"].items() if k != "en"}
-    s = textnorm.script_shares("வணக்கம் sir", blocks)
-    assert s["ta"] > 0.6 and 0 < s["latin"] < 0.4
+def test_script_profile():
+    own, latin, n = textnorm.script_profile("வணக்கம் sir", tuple(CFG["languages"]["ta"]["script"]))
+    assert own > 0.6 and 0 < latin < 0.4 and n > 0
+    assert textnorm.script_profile("9876543210", (0x0B80, 0x0BFF))[2] == 0  # digits: no evidence
+
+
+def test_marathi_and_hindi_share_devanagari():
+    mr = "मी उद्या सकाळी ऑफिसला येईन ठीक आहे"
+    assert decide(lid={"lid_lang": "mr"}, lang="mr", p=mr, c=mr)["decision"] == "accept"
+
+
+def test_long_natural_indic_text_is_not_a_repetition_loop():
+    kn = (
+        "ನಾನು ನಿನ್ನೆ ಮಾರುಕಟ್ಟೆಗೆ ಹೋಗಿದ್ದೆ ಅಲ್ಲಿ ತರಕಾರಿ ಬೆಲೆ ತುಂಬಾ ಜಾಸ್ತಿ ಇತ್ತು ಆದರೂ ಸ್ವಲ್ಪ ಟೊಮೇಟೊ "
+        "ಈರುಳ್ಳಿ ತಗೊಂಡು ಬಂದೆ ಮನೆಗೆ ಬಂದ ಮೇಲೆ ಅಮ್ಮ ಅಡುಗೆ ಮಾಡಿದರು ನಂತರ ನಾವು ಎಲ್ಲರೂ ಒಟ್ಟಿಗೆ ಊಟ "
+        "ಮಾಡಿದೆವು ಸಂಜೆ ಪಾರ್ಕಿಗೆ ಹೋಗಿ ಸ್ವಲ್ಪ ಹೊತ್ತು ಆಟ ಆಡಿದೆವು ಆಮೇಲೆ ಮನೆಗೆ ವಾಪಸ್ ಬಂದು ಓದಲು ಕುಳಿತೆವು"
+    )
+    assert textnorm.compression_ratio(kn) < 2.0
+    r = decide(
+        seg={"duration_s": 19.0},
+        lid={"lid_lang": "kn"},
+        lang="kn",
+        p=kn,
+        c=kn,
+        band=(16.0, 4.0, 50),
+    )
+    assert "repetition_loop" not in r["reasons"]
+
+
+def test_number_only_transcript_is_not_wrong_script():
+    r = decide(p="9876543210", c="9876543210")
+    assert "wrong_script" not in r["reasons"] and "pii" in r["reasons"]
+
+
+def test_missing_checker_is_not_disagreement():
+    r = judge(SEG, LID, "ta", TA, "", None, None, (14.0, 3.0, 50), CFG)  # no checker result
+    assert r["decision"] == "review" and "no_second_opinion" in r["reasons"]
+    assert "asr_disagree" not in r["reasons"]
+
+
+def test_missing_asr_result_is_flagged_not_rejected():
+    seg, lid = SEG, LID
+    r = judge(seg, lid, "ta", "", "", None, None, None, CFG, missing=True)
+    assert r["decision"] == "review" and r["reasons"] == ["asr_missing"]
+
+
+def test_pick_language_needs_evidence_to_overrule_lid():
+    lid = {"lid_lang": "kn", "lid_runner_up": "ta"}
+    prisma = {("s", "kn"): {"text": "ಹೌದು ಸರ್"}, ("s", "ta"): {"text": TA}}
+    checker_both = {("s", "kn"): {"text": "ಬೇರೆ ಏನೋ"}, ("s", "ta"): {"text": TA}}
+    assert pick_language("s", lid, prisma, checker_both)[0] == "ta"
+    checker_lid_only = {("s", "kn"): {"text": "ಬೇರೆ ಏನೋ"}}
+    assert pick_language("s", lid, prisma, checker_lid_only)[0] == "kn"
+    assert pick_language("s", lid, {}, {})[4] is True  # Prisma result missing
 
 
 def test_pii():
