@@ -1,0 +1,263 @@
+"""Stage 6, export: the deliverable dataset.
+
+out/
+  audio/<lang>/<segment_id>.wav   16 kHz mono 16-bit, one speaker (accepted and review segments)
+  manifest.jsonl                  one row per segment, every decision included (rejects too, so
+                                  the yield and the reasons are auditable), every signal kept
+  train.jsonl dev.jsonl test.jsonl  accepted segments only, split by *call*: no call, and so no
+                                  speaker or conversation, appears in two splits
+  review_queue.csv                review segments, per language, highest priority first
+  stats.json, DATASET_CARD.md     what is in it, by language, decision and reason
+"""
+
+from __future__ import annotations
+
+import csv
+import hashlib
+import json
+import shutil
+from collections import Counter, defaultdict
+from pathlib import Path
+from typing import Any
+
+from .asr import CHECKER, CHECKER_REVISION
+from .common import read_jsonl, write_jsonl
+
+VAD_MODEL = "silero-vad 5.1.2"
+DIAR_MODEL = "pyannote/speaker-diarization-3.1"
+LID_MODEL = "speechbrain/lang-id-voxlingua107-ecapa"
+PRIMARY_ASR = "gnani prisma v2.5 (REST /stt/v3)"
+
+
+def split_of(group: str, dev: float, test: float) -> str:
+    """Deterministic split from a hash of the call: stable across runs and machines."""
+    u = int(hashlib.sha256(group.encode()).hexdigest()[:8], 16) / 0xFFFFFFFF
+    return "test" if u < test else "dev" if u < test + dev else "train"
+
+
+def build_rows(work: Path, cfg: dict) -> list[dict[str, Any]]:
+    segments = {s["segment_id"]: s for s in read_jsonl(work / "segments.jsonl")}
+    lid = {r["segment_id"]: r for r in read_jsonl(work / "lid.jsonl")}
+    sources = {s["source_id"]: s for s in read_jsonl(work / "sources.jsonl")}
+    rows = []
+    for v in read_jsonl(work / "validated.jsonl"):
+        seg, li = segments[v["segment_id"]], lid[v["segment_id"]]
+        src = sources[seg["source_id"]]
+        # Pre-cut clips have no call; each is its own group (they share no conversation).
+        group = seg["source_id"]
+        rows.append(
+            {
+                "segment_id": v["segment_id"],
+                "audio": f"audio/{v['language']}/{v['segment_id']}.wav"
+                if v["decision"] != "reject"
+                else None,
+                "decision": v["decision"],
+                "reasons": v["reasons"],
+                "review_priority": v["review_priority"],
+                "language": v["language"],
+                "language_name": cfg["languages"][v["language"]]["name"],
+                "code_mixed": v["code_mixed"],
+                "latin_share": v["latin_share"],
+                "transcript": v["transcript"],
+                "checker_transcript": v["checker_transcript"],
+                "asr_cer": v["asr_cer"],
+                "asr_wer": v["asr_wer"],
+                "checker_confidence": v["checker_confidence"],
+                "lid": {
+                    k: li[k]
+                    for k in (
+                        "lid_lang",
+                        "lid_conf",
+                        "lid_runner_up",
+                        "lid_prior",
+                        "lid_candidates",
+                        "lid_raw_top",
+                        "lid_raw_p",
+                    )
+                },
+                "speaker_id": seg["speaker_local"],
+                "source_file": seg["source_file"],
+                "source_sha256": src["source_sha256"],
+                "source_layout": seg["layout"],
+                "channel": seg["channel"],
+                "start_s": seg["start_s"],
+                "end_s": seg["end_s"],
+                "duration_s": seg["duration_s"],
+                "sample_rate": cfg["audio"]["work_rate"],
+                "source_sample_rate": src["file_sample_rate"],
+                "source_channels": src["file_channels"],
+                "source_bits": src["file_bits"],
+                "effective_bandwidth_hz": src["effective_bandwidth_hz"],
+                "narrowband": src["narrowband"],
+                "speech_ratio": seg["speech_ratio"],
+                "overlap_ratio": seg["overlap_ratio"],
+                "crosstalk_ratio": seg["crosstalk_ratio"],
+                "snr_db": seg["snr_db"],
+                "clipped_share": seg["clipped_share"],
+                "chars_per_speech_s": v["chars_per_speech_s"],
+                "pii": v["pii"],
+                "split": split_of(group, cfg["split"]["dev_share"], cfg["split"]["test_share"])
+                if v["decision"] == "accept"
+                else None,
+                "provenance": {
+                    "config_sha": cfg["_hash"],
+                    "vad": VAD_MODEL,
+                    "diarization": DIAR_MODEL,
+                    "lid": LID_MODEL,
+                    "asr_primary": PRIMARY_ASR,
+                    "asr_checker": f"{CHECKER}@{CHECKER_REVISION[:12]}",
+                },
+            }
+        )
+    return rows
+
+
+def hours(rows: list[dict[str, Any]]) -> float:
+    return round(sum(r["duration_s"] for r in rows) / 3600, 3)
+
+
+def summarize(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    by_lang: dict[str, dict[str, Any]] = {}
+    for lang in sorted({r["language"] for r in rows}):
+        mine = [r for r in rows if r["language"] == lang]
+        entry: dict[str, Any] = {"segments": len(mine), "hours": hours(mine)}
+        for d in ("accept", "review", "reject"):
+            sub = [r for r in mine if r["decision"] == d]
+            entry[d] = {"segments": len(sub), "hours": hours(sub)}
+        entry["reasons"] = dict(Counter(x for r in mine for x in r["reasons"]).most_common())
+        entry["code_mixed_share"] = round(sum(r["code_mixed"] for r in mine) / len(mine), 3)
+        entry["speakers"] = len({r["speaker_id"] for r in mine if r["decision"] == "accept"})
+        by_lang[lang] = entry
+    accepted = [r for r in rows if r["decision"] == "accept"]
+    return {
+        "total": {
+            "segments": len(rows),
+            "hours": hours(rows),
+            **{
+                d: {
+                    "segments": sum(r["decision"] == d for r in rows),
+                    "hours": hours([r for r in rows if r["decision"] == d]),
+                }
+                for d in ("accept", "review", "reject")
+            },
+        },
+        "splits": {
+            s: {
+                "segments": sum(r["split"] == s for r in accepted),
+                "hours": hours([r for r in accepted if r["split"] == s]),
+            }
+            for s in ("train", "dev", "test")
+        },
+        "by_language": by_lang,
+        "reasons": dict(Counter(x for r in rows for x in r["reasons"]).most_common()),
+    }
+
+
+def dataset_card(stats: dict[str, Any], cfg: dict) -> str:
+    t = stats["total"]
+    lines = [
+        "# Dataset card",
+        "",
+        f"Built by `python -m curate all` with config `{cfg['_hash']}`. Every row of "
+        "`manifest.jsonl` names the models and config that produced it.",
+        "",
+        f"**{t['hours']} h** in {t['segments']} single-speaker segments: "
+        f"**{t['accept']['hours']} h accepted**, {t['review']['hours']} h for review, "
+        f"{t['reject']['hours']} h rejected.",
+        "",
+        "| Language | Segments | Hours | Accept h | Review h | Reject h | Code-mixed | "
+        "Speakers (accepted) |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|",
+    ]
+    for lang, e in stats["by_language"].items():
+        lines.append(
+            f"| {cfg['languages'][lang]['name']} ({lang}) | {e['segments']} | {e['hours']} | "
+            f"{e['accept']['hours']} | {e['review']['hours']} | {e['reject']['hours']} | "
+            f"{e['code_mixed_share']:.0%} | {e['speakers']} |"
+        )
+    lines += [
+        "",
+        "## Splits (accepted only, by call)",
+        "",
+        "| Split | Segments | Hours |",
+        "|---|---:|---:|",
+    ]
+    for s, e in stats["splits"].items():
+        lines.append(f"| {s} | {e['segments']} | {e['hours']} |")
+    lines += ["", "## Why segments were held back", "", "| Reason | Segments |", "|---|---:|"]
+    for reason, n in stats["reasons"].items():
+        lines.append(f"| `{reason}` | {n} |")
+    lines += [
+        "",
+        "## Known limits",
+        "",
+        "- Speaker IDs are per call (`<source>:spkN`); the same person in two calls gets two IDs.",
+        "- Accepted means two independent ASR systems agree and no audio or text check failed. "
+        "It is not a human verification; the error rate of accepted labels is estimated on the "
+        "human-audited sample (see the design doc).",
+        "- Most sources are telephone-band (see `narrowband`, `effective_bandwidth_hz`) even "
+        "where the file says 44.1/48 kHz.",
+        "- Segments flagged `pii` may contain spoken numbers or emails and need redaction "
+        "before any release.",
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def export(work: Path, out: Path, cfg: dict) -> None:
+    rows = build_rows(work, cfg)
+    if (out / "audio").exists():
+        shutil.rmtree(out / "audio")
+    for r in rows:
+        if r["audio"]:
+            dst = out / r["audio"]
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(work / "segments" / f"{r['segment_id']}.wav", dst)
+    write_jsonl(out / "manifest.jsonl", rows)
+    for split in ("train", "dev", "test"):
+        write_jsonl(out / f"{split}.jsonl", (r for r in rows if r["split"] == split))
+    review = sorted(
+        (r for r in rows if r["decision"] == "review"),
+        key=lambda r: (r["language"], -r["review_priority"]),
+    )
+    with (out / "review_queue.csv").open("w", encoding="utf-8-sig", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(
+            [
+                "language",
+                "priority",
+                "segment_id",
+                "audio",
+                "duration_s",
+                "reasons",
+                "asr_cer",
+                "transcript",
+                "checker_transcript",
+                "verdict",
+                "corrected",
+            ]
+        )
+        for r in review:
+            w.writerow(
+                [
+                    r["language"],
+                    r["review_priority"],
+                    r["segment_id"],
+                    r["audio"],
+                    r["duration_s"],
+                    " ".join(r["reasons"]),
+                    r["asr_cer"],
+                    r["transcript"],
+                    r["checker_transcript"],
+                    "",
+                    "",
+                ]
+            )
+    stats = summarize(rows)
+    (out / "stats.json").write_text(
+        json.dumps(stats, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+    (out / "DATASET_CARD.md").write_text(dataset_card(stats, cfg), encoding="utf-8")
+    by_dec: dict[str, int] = defaultdict(int)
+    for r in rows:
+        by_dec[r["decision"]] += 1
+    print(f"export: {len(rows)} rows {dict(by_dec)} -> {out}", flush=True)

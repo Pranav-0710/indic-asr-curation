@@ -1,0 +1,70 @@
+# indic-asr-curation
+
+Turns unlabelled, multi-speaker, multilingual call audio into a supervised ASR dataset:
+single-speaker 16 kHz segments, a language per segment, a transcript that two independent ASR
+systems agree on, the metadata to trace every label back to its source, and a ranked human-review
+queue for everything the machines could not settle.
+
+The design, the reasoning behind each threshold, the results on the sample and the plan for
+thousands of hours are in **[docs/DESIGN.md](docs/DESIGN.md)**.
+
+```
+ sources ─► ingest ─► segment ─► lid ─► asr ─────────► validate ─► export
+            hash,     VAD +      call-    Prisma  (primary)  hard fail → reject     audio/<lang>/*.wav
+            probe,    diarize    level    IndicConformer     soft doubt → review    manifest.jsonl
+            real      / channel  prior    (independent       all clean → accept     train/dev/test
+            bandwidth split,               checker, CTC                              review_queue.csv
+                      1–20 s cuts          confidence)                               DATASET_CARD.md
+```
+
+## Run
+
+Needs Python 3.11, [uv](https://docs.astral.sh/uv/), ffmpeg on `PATH`, and a `.env` with:
+
+```
+HF_TOKEN=...        # Hugging Face; accept the terms of pyannote/speaker-diarization-3.1,
+                    # pyannote/segmentation-3.0 and ai4bharat/indic-conformer-600m-multilingual
+GNANI_API_KEY=...   # Gnani Prisma speech-to-text
+```
+
+```
+uv sync
+uv run python -m curate ingest   --src path/to/audio
+uv run python -m curate segment
+uv run python -m curate lid
+uv run python -m curate asr --engine prisma &      # the two engines run side by side
+uv run python -m curate asr --engine checker
+uv run python -m curate validate
+uv run python -m curate export --out out
+```
+
+or `uv run python -m curate all --src path/to/audio`. Every stage reads the previous stage's
+JSONL from `work/` and writes its own, atomically; the ASR stage appends per segment and resumes
+where it stopped, so an interrupted run never pays twice. Change a threshold in
+[`config.yaml`](config.yaml), rerun `validate` and `export`: nothing upstream is recomputed.
+
+Human audit and calibration:
+
+```
+uv run python -m curate.gold sample --lang ta --n 60     # blind labelling page
+uv run python -m curate.gold calibrate --labels labels_ta.json
+```
+
+Tests: `uv run pytest` (decision logic, no audio or models needed). Lint: `uv run ruff check`.
+
+## Layout
+
+| Path | What |
+|---|---|
+| `curate/audio.py` | ffmpeg decode, effective bandwidth, quality measures |
+| `curate/ingest.py` | fingerprint sources, detect layout (pre-cut / dual-channel / mono mix) |
+| `curate/segment.py` | VAD, diarization, bleed removal, the 1–20 s single-speaker cut |
+| `curate/lid.py` | acoustic language ID constrained by call- and corpus-level priors |
+| `curate/asr.py` | Prisma (REST, rate-limited, resumable) and IndicConformer (ONNX, CTC confidence) |
+| `curate/textnorm.py` | normalisation, CER, script share, repetition, PII patterns |
+| `curate/validate.py` | the accept / review / reject rules and review priority |
+| `curate/export.py` | dataset files, call-level splits, dataset card |
+| `curate/gold.py` | gold-set sampling, blind labelling page, threshold calibration |
+| `config.yaml` | every threshold, hashed into each manifest row |
+
+No audio, transcript or speaker data is committed: `data/`, `work/` and `out/` are git-ignored.

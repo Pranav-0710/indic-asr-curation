@@ -1,0 +1,61 @@
+# Every threshold the pipeline uses. A run records this file's hash in each manifest row, so a
+# dataset can always be traced to the exact rules that built it.
+
+audio:
+  work_rate: 16000          # every stage works on 16 kHz mono float32
+  narrowband_edge_hz: 4200  # 99.5% of energy below this: telephone audio, whatever the file says
+  digital_silence_dbfs: -120
+
+segment:
+  min_s: 1.0                # shorter turns are too short to train on
+  max_s: 20.0               # longer turns are split at their longest pause
+  merge_gap_s: 0.5          # same-speaker turns closer than this are one utterance
+  pad_s: 0.15               # kept around speech so word edges are not clipped
+  precut_max_s: 30.0        # a source this short is already one utterance: trim, do not re-split
+  vad_threshold: 0.5
+  bleed_db: 6.0             # stereo: speech louder on the other channel is that speaker's bleed
+  diar_step_s: 2.5          # pyannote window step (default 1 s): 2x faster on CPU, same speakers
+
+lid:
+  windows_s: 20
+  call_prior_min_share: 0.05   # a language must hold 5% of a call's speech to be a candidate
+  call_prior_max_langs: 3
+  accept_conf: 0.70            # segment language probability, within the call's candidates
+  outside_set_conf: 0.80       # a confident vote for a language the call does not otherwise use
+
+languages:                     # VoxLingua107 code -> Prisma code, script block
+  kn: {prisma: kn-IN, script: [0x0C80, 0x0CFF], name: Kannada}
+  hi: {prisma: hi-IN, script: [0x0900, 0x097F], name: Hindi}
+  gu: {prisma: gu-IN, script: [0x0A80, 0x0AFF], name: Gujarati}
+  bn: {prisma: bn-IN, script: [0x0980, 0x09FF], name: Bengali}
+  ta: {prisma: ta-IN, script: [0x0B80, 0x0BFF], name: Tamil}
+  te: {prisma: te-IN, script: [0x0C00, 0x0C7F], name: Telugu}
+  ml: {prisma: ml-IN, script: [0x0D00, 0x0D7F], name: Malayalam}
+  mr: {prisma: mr-IN, script: [0x0900, 0x097F], name: Marathi}
+  pa: {prisma: pa-IN, script: [0x0A00, 0x0A7F], name: Punjabi}
+  en: {prisma: en-IN, script: [0x0041, 0x007A], name: English}
+
+asr:
+  prisma_concurrency: 6
+  prisma_trailing_silence_s: 1.5
+  prisma_wait_after_s: 2.5
+
+validate:
+  # Agreement between the two independent transcripts (character error rate, normalised text).
+  accept_cer: 0.15            # calibrated on the human-checked gold set (calibration/)
+  reject_cer: 0.60            # beyond this the two systems heard different things
+  min_speech_ratio: 0.35
+  max_clipped_share: 0.005
+  max_digital_silence_share: 0.25
+  min_snr_db: 15
+  max_overlap_ratio: 0.10     # mono calls: share of the segment where two people talk at once
+  script_min_share: 0.60      # letters in the language's own script (the rest may be English)
+  code_mixed_latin_share: 0.10
+  rate_mad_k_review: 3.0      # characters per second outside median +/- k*MAD of its language
+  rate_mad_k_reject: 5.0
+  max_repeat_run: 4           # the same word this many times in a row: a decoding loop
+  max_compression_ratio: 2.4  # highly compressible text: repetition the run check missed
+
+split:
+  dev_share: 0.10
+  test_share: 0.10

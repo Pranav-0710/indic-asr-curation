@@ -1,0 +1,48 @@
+[project]
+name = "indic-asr-curation"
+version = "0.1.0"
+description = "Turn unlabelled multilingual call audio into a validated, supervised ASR dataset"
+requires-python = ">=3.11,<3.12"
+dependencies = [
+    "torch==2.5.1",
+    "torchaudio==2.5.1",
+    "pyannote.audio==3.3.2",
+    "speechbrain==1.0.3",
+    "huggingface_hub<0.26",
+    "numpy<2",
+    "soundfile>=0.12",
+    "pyyaml>=6",
+    "websockets>=13",
+    "jiwer>=3.0",
+    "requests>=2.31",
+    "python-dotenv>=1.0",
+    "silero-vad==5.1.2",
+    "transformers==4.46.3",
+    "onnxruntime==1.20.1",
+    "onnx==1.17.0",
+]
+
+[dependency-groups]
+dev = ["pytest>=8", "ruff>=0.6"]
+
+[tool.uv]
+index-strategy = "unsafe-best-match"
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.uv.sources]
+torch = { index = "pytorch-cpu" }
+torchaudio = { index = "pytorch-cpu" }
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
