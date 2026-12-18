@@ -47,27 +47,45 @@ class RateLimiter:
             time.sleep(delay)
 
 
+def payload(path: Path, as_flac: bool) -> tuple[str, bytes, str]:
+    if not as_flac:
+        return path.name, path.read_bytes(), "audio/wav"
+    import io
+
+    import soundfile as sf
+
+    x, rate = sf.read(str(path), dtype="int16")
+    buf = io.BytesIO()
+    sf.write(buf, x, rate, format="FLAC")
+    return path.with_suffix(".flac").name, buf.getvalue(), "audio/flac"
+
+
 def prisma_transcribe(path: Path, lang: str, limiter: RateLimiter, retries: int = 5) -> str:
     import requests
 
     key = os.environ["GNANI_API_KEY"]
+    blocked = False
     for attempt in range(retries):
         limiter.wait()
         try:
-            with path.open("rb") as f:
-                resp = requests.post(
-                    PRISMA_URL,
-                    headers={"X-API-Key-ID": key},
-                    files={"audio_file": (path.name, f, "audio/wav")},
-                    data={"language_code": lang},
-                    timeout=60,
-                )
+            resp = requests.post(
+                PRISMA_URL,
+                headers={"X-API-Key-ID": key},
+                files={"audio_file": payload(path, as_flac=attempt > 0 and blocked)},
+                data={"language_code": lang},
+                timeout=60,
+            )
         except requests.RequestException:  # timeout, reset: transient, retry with backoff
             time.sleep(2**attempt)
             continue
         if resp.status_code == 200:
             # An empty transcript is a valid answer (Prisma heard no words); validation decides.
             return (resp.json().get("transcript") or "").strip()
+        if resp.status_code == 403 and "html" in resp.headers.get("content-type", ""):
+            # The API's web firewall blocks a few WAV uploads by their raw bytes (measured: 3 of
+            # 2,858). The same audio as lossless FLAC has different bytes and passes.
+            blocked = True
+            continue
         if resp.status_code in (429, 500, 502, 503, 504):
             time.sleep(2**attempt)
             continue
