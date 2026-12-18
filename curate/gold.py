@@ -3,6 +3,8 @@
     python -m curate.gold sample --lang ta --n 60      # writes work/gold/ta/index.html
     (open the page, listen, label; it downloads labels_ta.json)
     python -m curate.gold calibrate --labels labels_ta.json
+    python -m curate.gold pairs --lang ta --n 30         # second audit: which transcript is right?
+    python -m curate.gold score-pairs --labels labels_ta_pairs.json
 
 Sampling is stratified across the agreement range, so the audit sees accepted, borderline and
 rejected segments alike. The page shows only the audio and the transcript that would ship:
@@ -200,6 +202,151 @@ def calibrate(work: Path, labels_path: Path, target: float) -> dict:
     return report
 
 
+def sample_pairs(
+    work: Path, lang: str, n: int, lo: float, hi: float, exclude: Path | None, seed: int = 11
+) -> Path:
+    """A held-out audit of the band a calibration loosened: fresh segments only.
+
+    The first audit showed Prisma's text, which can prime the listener. Here the listener sees
+    both transcripts as A and B in a random order and picks the right one(s); which side is
+    Prisma is kept in pairs.json, not on the page."""
+    seen = set(json.loads(exclude.read_text(encoding="utf-8"))) if exclude else set()
+    pool = [
+        r
+        for r in read_jsonl(work / "validated.jsonl")
+        if r["language"] == lang
+        and r["decision"] == "accept"
+        and r["asr_cer"] is not None
+        and lo < r["asr_cer"] <= hi
+        and r["segment_id"] not in seen
+    ]
+    rng = random.Random(seed)
+    rng.shuffle(pool)
+    picked = pool[:n]
+    out = work / "gold" / f"{lang}_pairs"
+    (out / "audio").mkdir(parents=True, exist_ok=True)
+    items, key = [], {}
+    for r in picked:
+        sid = r["segment_id"]
+        shutil.copyfile(work / "segments" / f"{sid}.wav", out / "audio" / f"{sid}.wav")
+        prisma_first = rng.random() < 0.5
+        a, b = (
+            (r["transcript"], r["checker_transcript"])
+            if prisma_first
+            else (r["checker_transcript"], r["transcript"])
+        )
+        items.append({"id": sid, "a": a, "b": b})
+        key[sid] = {"prisma": "A" if prisma_first else "B", "cer": r["asr_cer"]}
+    (out / "index.html").write_text(pair_page(lang, items), encoding="utf-8")
+    (out / "pairs.json").write_text(
+        json.dumps({"pool": len(pool), "band": [lo, hi], "key": key}, indent=1), encoding="utf-8"
+    )
+    print(f"pairs: {len(items)} of {len(pool)} {lang} segments in ({lo}, {hi}] -> {out}")
+    return out / "index.html"
+
+
+def pair_page(lang: str, items: list[dict]) -> str:
+    data = json.dumps(items, ensure_ascii=False)
+    return f"""<!DOCTYPE html>
+<html lang="{lang}"><head><meta charset="utf-8"><title>Pair audit: {html.escape(lang)}</title>
+<style>
+body{{font:15px/1.5 system-ui,sans-serif;max-width:900px;margin:24px auto;padding:0 16px;
+color:#1d1d1f}}
+.item{{border:1px solid #ddd;border-radius:10px;padding:14px;margin:12px 0}}
+.item.done{{border-color:#2a7;background:#f4fbf7}}
+.t{{font-size:19px;margin:6px 0;padding:6px 10px;border-left:4px solid #ccc}}
+.t b{{display:inline-block;width:24px}}
+button{{margin:4px 6px 4px 0;padding:6px 12px;border-radius:6px;border:1px solid #aaa;
+background:#fff;cursor:pointer}}
+button.on{{background:#1d1d1f;color:#fff}}
+#bar{{position:sticky;top:0;background:#fff;padding:8px 0;border-bottom:1px solid #eee}}
+</style></head><body>
+<div id="bar"><b>Pair audit ({html.escape(lang)})</b>: <span id="count"></span>
+<button onclick="save()">Download labels</button></div>
+<p>Listen, then read both transcripts. Pick every one that is <b>right</b>: all words present
+and correct (spelling variants and spacing don't matter). The order is random, and you are not
+told which system wrote which. If neither is fully right, choose <b>neither</b>.</p>
+<div id="list"></div>
+<script>
+const items = {data};
+const KEY = "pairs-{lang}";
+const labels = JSON.parse(localStorage.getItem(KEY) || "{{}}");
+const verdicts = ["A right", "B right", "both right", "neither right", "can't tell"];
+function render() {{
+  const list = document.getElementById("list");
+  list.innerHTML = "";
+  items.forEach((it, i) => {{
+    const l = labels[it.id] || {{}};
+    const div = document.createElement("div");
+    div.className = "item" + (l.verdict ? " done" : "");
+    div.innerHTML = `<div>${{i + 1}} / ${{items.length}}</div>
+      <audio controls preload="none" src="audio/${{it.id}}.wav"></audio>
+      <div class="t"><b>A</b><span class="a"></span></div>
+      <div class="t"><b>B</b><span class="b"></span></div><div class="btns"></div>`;
+    div.querySelector(".a").textContent = it.a;
+    div.querySelector(".b").textContent = it.b;
+    verdicts.forEach(v => {{
+      const btn = document.createElement("button");
+      btn.textContent = v;
+      if (l.verdict === v) btn.className = "on";
+      btn.onclick = () => {{ labels[it.id] = {{verdict: v}}; persist(); render(); }};
+      div.querySelector(".btns").appendChild(btn);
+    }});
+    list.appendChild(div);
+  }});
+  const done = items.filter(it => (labels[it.id] || {{}}).verdict).length;
+  document.getElementById("count").textContent = `${{done}} / ${{items.length}} labelled`;
+}}
+function persist() {{ localStorage.setItem(KEY, JSON.stringify(labels)); }}
+function save() {{
+  const blob = new Blob([JSON.stringify(labels, null, 1)], {{type: "application/json"}});
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob); a.download = "labels_{lang}_pairs.json"; a.click();
+}}
+render();
+</script></body></html>
+"""
+
+
+def score_pairs(labels_path: Path, key_path: Path) -> dict:
+    """How often the shipped (Prisma) transcript was right, with a 95 % interval."""
+    labels = json.loads(labels_path.read_text(encoding="utf-8"))
+    key = json.loads(key_path.read_text(encoding="utf-8"))["key"]
+    counts = {"prisma_only": 0, "checker_only": 0, "both": 0, "neither": 0, "cant_tell": 0}
+    for sid, lab in labels.items():
+        v, side = lab.get("verdict"), key.get(sid, {}).get("prisma")
+        if not v or not side:
+            continue
+        if v == "both right":
+            counts["both"] += 1
+        elif v == "neither right":
+            counts["neither"] += 1
+        elif v == "can't tell":
+            counts["cant_tell"] += 1
+        else:
+            counts["prisma_only" if v[0] == side else "checker_only"] += 1
+    judged = sum(counts.values()) - counts["cant_tell"]
+    good = counts["prisma_only"] + counts["both"]
+    report = {
+        "judged": judged,
+        "counts": counts,
+        "shipped_right": good,
+        "shipped_precision": round(good / judged, 3) if judged else None,
+        "precision_95_lower": round(wilson_lower(good, judged), 3) if judged else None,
+    }
+    out = labels_path.with_name(labels_path.stem + "_score.json")
+    out.write_text(json.dumps(report, indent=2), encoding="utf-8")
+    print(json.dumps(report, indent=2))
+    return report
+
+
+def wilson_lower(k: int, n: int, z: float = 1.96) -> float:
+    p = k / n
+    centre = p + z * z / (2 * n)
+    spread = z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n))
+    return (centre - spread) / (1 + z * z / n)
+
+
 def main() -> None:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
@@ -211,12 +358,24 @@ def main() -> None:
     c = sub.add_parser("calibrate")
     c.add_argument("--labels", type=Path, required=True)
     c.add_argument("--target", type=float, default=0.95)
-    for sp in (s, c):
+    pa = sub.add_parser("pairs")
+    pa.add_argument("--lang", required=True)
+    pa.add_argument("--n", type=int, default=30)
+    pa.add_argument("--band", type=float, nargs=2, default=(0.15, 0.50))
+    pa.add_argument("--exclude", type=Path, help="labels file of an earlier audit")
+    sc = sub.add_parser("score-pairs")
+    sc.add_argument("--labels", type=Path, required=True)
+    sc.add_argument("--key", type=Path, required=True)
+    for sp in (s, c, pa, sc):
         sp.add_argument("--work", type=Path, default=Path("work"))
     args = p.parse_args()
     load_config()
     if args.cmd == "sample":
         sample(args.work, args.lang, args.n)
+    elif args.cmd == "pairs":
+        sample_pairs(args.work, args.lang, args.n, *args.band, args.exclude)
+    elif args.cmd == "score-pairs":
+        score_pairs(args.labels, args.key)
     else:
         calibrate(args.work, args.labels, args.target)
 

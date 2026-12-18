@@ -361,3 +361,16 @@ def test_labels_that_never_alternate_are_one_voice():
     assert speaker_id(seg, {"abc": 0.1}, CFG) == "abc:spk0"
     assert speaker_id(seg, {"abc": 8.0}, CFG) == "abc:spk1"
     assert speaker_id(seg, {}, CFG) == "abc:spk1"  # clips and dual-channel calls
+
+
+def test_planted_faults_change_the_text_as_described():
+    import random
+
+    from curate.faults import loop, truncate
+
+    case = {"ptext": "one two three four five six seven eight nine ten"}
+    rng = random.Random(0)
+    assert truncate(0.3, end=True)(case, rng)["ptext"] == "one two three four five six seven"
+    assert truncate(0.3, end=False)(case, rng)["ptext"].startswith("four")
+    assert loop(1, 5)(case, rng)["ptext"].endswith("ten ten ten ten ten ten")
+    assert truncate(0.3, end=True)({"ptext": "too short"}, rng) is None

@@ -58,7 +58,7 @@ validate:
   rate_mad_k_reject: 5.0
   max_repeat_run: 4           # the same word this many times in a row: a decoding loop
   max_compression_ratio: 2.4  # highly compressible text: repetition the run check missed
-  min_length_ratio: 0.75      # shipped text shorter than this share of the second opinion: review
+  min_length_ratio: 0.85      # shipped text shorter than this share of the second opinion: review
   overturn_margin: 0.05       # the runner-up language must agree better by this much CER
   silence_speech_ratio: 0.15  # text on a segment with less speech than this: hallucination
   wrong_script_share: 0.30    # below this share of own-script letters: wrong language decoded

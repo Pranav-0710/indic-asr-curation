@@ -48,6 +48,14 @@ Human audit and calibration:
 ```
 uv run python -m curate.gold sample --lang ta --n 60     # blind labelling page
 uv run python -m curate.gold calibrate --labels labels_ta.json
+uv run python -m curate.gold pairs --lang ta --n 30 --exclude labels_ta.json   # held-out A/B audit
+uv run python -m curate.gold score-pairs --labels labels_ta_pairs.json --key work/gold/ta_pairs/pairs.json
+```
+
+Planted failures: how often each check catches a transcript broken on purpose (no API calls):
+
+```
+uv run python -m curate.faults      # writes work/faults.json
 ```
 
 Tests: `uv run pytest` (decision logic, no audio or models needed). Lint: `uv run ruff check`.
@@ -64,7 +72,8 @@ Tests: `uv run pytest` (decision logic, no audio or models needed). Lint: `uv ru
 | `curate/textnorm.py` | normalisation, CER, script share, repetition, PII patterns |
 | `curate/validate.py` | the accept / review / reject rules and review priority |
 | `curate/export.py` | dataset files, call-level splits, dataset card |
-| `curate/gold.py` | gold-set sampling, blind labelling page, threshold calibration |
+| `curate/gold.py` | gold-set sampling, blind labelling pages (single and A/B), threshold calibration |
+| `curate/faults.py` | planted failures: recall of each check, without a human or an API |
 | `config.yaml` | every threshold, hashed into each manifest row |
 
 No audio, transcript or speaker data is committed: `data/`, `work/` and `out/` are git-ignored.

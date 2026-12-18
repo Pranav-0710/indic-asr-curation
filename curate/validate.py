@@ -196,7 +196,9 @@ def rate_bands(rows: list[tuple[str, float, bool]]) -> dict[str, tuple[float, fl
     return bands
 
 
-def validate_all(work: Path, cfg: dict) -> list[dict[str, Any]]:
+def context(work: Path, cfg: dict) -> tuple[list, dict, dict, dict, dict]:
+    """Everything `judge` needs: segments, LID rows, the picked language and transcripts per
+    segment, checker results, and each language's speaking-rate band."""
     segments = read_jsonl(work / "segments.jsonl")
     lid = {r["segment_id"]: r for r in read_jsonl(work / "lid.jsonl")}
     prisma = latest(read_jsonl(work / "asr_prisma.jsonl"))
@@ -217,8 +219,11 @@ def validate_all(work: Path, cfg: dict) -> list[dict[str, Any]]:
         if letters and agreement is not None:
             cps = letters / max(seg["duration_s"] * max(seg["speech_ratio"], 0.05), 0.1)
             samples.append((lang, cps, agreement <= cfg["validate"]["rate_band_max_cer"]))
-    bands = rate_bands(samples)
+    return segments, lid, picked, checker, rate_bands(samples)
 
+
+def validate_all(work: Path, cfg: dict) -> list[dict[str, Any]]:
+    segments, lid, picked, checker, bands = context(work, cfg)
     rows = []
     for seg in segments:
         sid = seg["segment_id"]
