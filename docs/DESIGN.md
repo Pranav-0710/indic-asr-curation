@@ -154,7 +154,7 @@ transcript was right in all 48 audited segments below CER 0.60, the highest of w
 0.50. Most of the disagreement was the *checker's* error (its own confidence fell from 0.94 to
 0.70 across those bands). So Tamil's threshold moved to 0.50, and Tamil's accepted audio rose
 from 65 % to 88 %. A looser threshold has one specific risk: a Prisma transcript that drops
-part of the audio could now pass on CER alone. A separate check covers it (§3.5). The other
+part of the audio could now pass on CER alone. A separate check covers it (§3.5), and §4.3 measures how well. The other
 four languages keep 0.15 until they are audited: the rules are language-agnostic, but how far
 each system can be trusted in a language is an empirical fact to be measured, not assumed. The
 cost of that caution is visible and bounded: it is the review queue.
@@ -165,7 +165,7 @@ cost of that caution is visible and bounded: it is the review queue.
 |---|---|---|---|
 | Wrong words | the two systems differ | CER 0.15–0.60 | review |
 | Different content | the two systems differ a lot | CER > 0.60 | reject |
-| **Incomplete** (dropped start or end) | the shipped text is much shorter than the second opinion; too few characters per second | `shipped_text_shorter` (< 75 % of the checker's letters), CER, rate band | review / reject |
+| **Incomplete** (dropped start or end) | the shipped text is much shorter than the second opinion; too few characters per second | `shipped_text_shorter` (< 85 % of the checker's letters), CER, rate band | review / reject |
 | **Hallucinated** text over silence or noise | text where VAD found little speech | `text_over_silence` | reject |
 | Decoding loops ("ok ok ok ok") | the same word or two-word phrase ≥ 4 times in a row; text over-compressible (zlib ratio > 2.4, measured per character†) | `repetition_loop` | reject |
 | Invented words | too many characters per speech-second | rate more than 5 robust SD (1.4826 × MAD) from the language's median | reject (3 SD: review) |
@@ -188,7 +188,7 @@ A real example from the sample: a 19 s Bengali turn where Prisma's transcript be
 CER 0.37, so it went to review. Here the shipped label was the complete one: CER cannot say
 *which* side is incomplete, so this review was a false alarm that costs a reviewer a minute.
 The reverse, Prisma dropping audio, is the dangerous case. The length check catches it at any
-threshold: it flags 64 segments, 2 of which would otherwise have been accepted.
+threshold: it flags 118 segments, 7 of which would otherwise have been accepted.
 
 ### 3.6 When validation signals disagree
 
@@ -296,8 +296,8 @@ language, or no speech. The 58 clips hold 4 minutes of audio, and labelling took
 | > 0.60 (always rejected) | 10 | 7 | 3 | 0 | 0.71 |
 
 - **All 48 segments below CER 0.60 were correct.** Under the default 0.15 threshold the
-  pipeline had sent 25 of these correct transcripts to review. Under the calibrated 0.50, 43
-  are accepted and 5 still go to review for other reasons, such as uncertain language or low
+  pipeline had sent 25 of these correct transcripts to review. Under the calibrated 0.50, 42
+  are accepted and 6 still go to review for other reasons, such as uncertain language or low
   SNR.
 - **The only defects were in the rejected band.** All 3 had words missing. I marked them
   "minor", although the page's own guidance calls missing words "wrong". Counted strictly, the
@@ -318,9 +318,45 @@ language, or no speech. The 58 clips hold 4 minutes of audio, and labelling took
 
 What the audit did establish is a direction: in Tamil, most disagreement between the two
 systems is the open checker's error, not Prisma's. That changed how the Tamil queue should be
-read and cut it by two-thirds, from 161 segments to 55.
+read and cut it by almost two-thirds, from 161 segments to 60.
 
-### 4.3 Failures the pipeline caught, from the sample itself
+### 4.3 Planted failures: how often each check catches a known error
+
+A human audit is slow and small. To measure the checks themselves, every one of the 1,971
+accepted segments was broken in one known way at a time (`curate.faults`), and the unchanged
+decision logic was run again. "Caught" means the segment no longer comes out accepted. This
+costs no API calls, uses no human labels, and was never used to tune the CER thresholds.
+
+| Planted failure | Planted | Caught | Rejected | Main signal |
+|---|---:|---:|---:|---|
+| last 30 % of words dropped | 1,826 | 98 % | 7 % | `shipped_text_shorter`, partial agreement |
+| first 30 % of words dropped | 1,826 | 97 % | 5 % | `shipped_text_shorter`, partial agreement |
+| last half of words dropped | 1,826 | 100 % | 80 % | `shipped_text_shorter`, `asr_disagree` |
+| another segment's transcript (same language) | 1,971 | 100 % | 100 % | `asr_disagree` |
+| … of similar length | 1,968 | 100 % | 100 % | `asr_disagree`, `rate_unusual` |
+| a word or two-word phrase looped | 1,967–1,971 | 100 % | 100 % | `repetition_loop` |
+| text in another language's script | 1,971 | 100 % | 100 % | `asr_disagree`, `wrong_script` |
+| same text on audio with 5 % speech | 1,971 | 100 % | 100 % | `little_speech`, `rate_implausible` |
+| one word replaced | 1,551 | 30 % | 0 % | partial agreement |
+| both systems share the same wrong text | 1,968 | 2 % | 0 % | `rate_unusual` |
+
+Three things this showed:
+
+- **The price of Tamil's looser threshold, measured.** At 0.50, CER alone no longer flags a
+  Tamil transcript missing 30 % of its words. With the length check at 75 %, only 76 % of such
+  truncations were caught (56 % when the start was missing). At 85 %, the catch rate is 93 %
+  (85 % for a missing start), and the stricter check costs 5 accepted segments in the whole
+  dataset, so I adopted 85 %. At the default 0.15 threshold the catch rate would be 98–100 %.
+  The trade-off is explicit: about 0.11 h of Tamil gained, for a known 7–15 % miss rate on
+  a 30 % truncation.
+- **Single-word slips mostly pass, by design.** That is what "minor" means in the audit: a
+  label with one wrong word in fifteen is still useful training data. In Tamil at 0.50, almost
+  none are caught (2 %).
+- **A shared error is invisible to agreement.** If both systems write the same wrong text, only
+  speaking rate or script can object, and they rarely do. This is the limit of a two-system
+  design, and the only defence is a human sample of accepted data (§6).
+
+### 4.4 Failures the pipeline caught, from the sample itself
 
 1. **Agreement on the wrong language.** In two Tamil calls, short turns were labelled Telugu,
    and 3 of them had both systems agreeing on Telugu-script text. The rule "a turn in a language
@@ -337,6 +373,12 @@ read and cut it by two-thirds, from 161 segments to 55.
    - a calibrated threshold could pass a truncated Prisma transcript, which led to the length
      check;
    - the audit's threshold reached past the audited range, which led to the evidence cap.
+
+   The planted failures then showed that the first length check was too loose for Tamil
+   (above).
+
+The whole pipeline also runs from a fresh clone: following the README exactly, a clip, a
+two-channel call and a mono call went through every stage in 9 minutes, with no manual fixes.
 
 ## 5. Scaling to thousands of hours
 
@@ -386,7 +428,8 @@ Prisma cost for the run: 4.73 h × ₹20/h ≈ ₹95.
 
 - **Agreement measures consistency, not truth.** Two systems can share a mistake, as the
   Telugu-script case showed. "Accepted" means machine-agreed and audio-checked, not
-  human-verified. Its error rate is known only where a human audited it.
+  human-verified. Its error rate is known only where a human audited it, and a wrong
+  transcript that both systems share passes almost always (§4.3).
 - **Only Tamil is calibrated, and thinly** (§4.2). It is the one language I can judge.
   Kannada, Hindi, Gujarati and Bengali run on the strict default, and their review queues need
   native speakers. Prisma beating the checker in Tamil says nothing yet about the other four.
