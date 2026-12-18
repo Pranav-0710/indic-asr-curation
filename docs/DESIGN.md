@@ -1,6 +1,6 @@
 # A multilingual ASR data-curation pipeline
 
-**Jey Pranav** · Data + Solutions assignment, Gnani.ai · December 2026
+**Jey Pranav** · Data + Solutions assignment, Gnani.ai · December 2026<br>
 Code: https://github.com/Pranav-0710/indic-asr-curation · runs end to end on the provided sample: `python -m curate all`
 
 ## 1. The problem, and what the sample taught me first
