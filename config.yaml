@@ -42,7 +42,9 @@ asr:
 
 validate:
   # Agreement between the two independent transcripts (character error rate, normalised text).
-  accept_cer: 0.15            # calibrated on the human-checked gold set (calibration/)
+  accept_cer: 0.15            # default for a language until a human audit says otherwise
+  accept_cer_by_lang:         # set from a blind human audit (python -m curate.gold calibrate)
+    ta: 0.60                  # 48/48 audited Tamil segments with CER <= 0.6 were correct
   reject_cer: 0.60            # beyond this the two systems heard different things
   min_speech_ratio: 0.35
   max_clipped_share: 0.005

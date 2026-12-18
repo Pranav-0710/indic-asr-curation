@@ -70,7 +70,8 @@ def judge(
     cfg: dict,
     missing: bool = False,
 ) -> dict[str, Any]:
-    v = cfg["validate"]
+    v = dict(cfg["validate"])
+    v["accept_cer"] = v.get("accept_cer_by_lang", {}).get(lang, v["accept_cer"])
     hard: list[str] = []
     soft: list[str] = []
     block = None if lang == "en" else tuple(cfg["languages"][lang]["script"])
@@ -199,7 +200,7 @@ def validate_all(work: Path, cfg: dict) -> list[dict[str, Any]]:
         letters = textnorm.letter_count(ptext)
         if letters and agreement is not None:
             cps = letters / max(seg["duration_s"] * max(seg["speech_ratio"], 0.05), 0.1)
-            samples.append((lang, cps, agreement <= cfg["validate"]["accept_cer"]))
+            samples.append((lang, cps, agreement <= 0.15))  # rate band: tight agreement only
     bands = rate_bands(samples)
 
     rows = []

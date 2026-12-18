@@ -11,6 +11,7 @@ from curate.segment import FRAME_S, cluster, cut_segments
 from curate.validate import judge, pick_language, rate_bands
 
 CFG = load_config()
+CFG["validate"]["accept_cer_by_lang"] = {}  # rules under test use the default threshold
 
 
 def frames(spans, n, value=True, fill=False, dtype=bool):
@@ -293,3 +294,12 @@ def test_cluster_keeps_one_speaker_as_one():
     rng = np.random.default_rng(2)
     labels, k = cluster(_blobs([rng.standard_normal(192)], 60, 0.05))
     assert k == 1 and set(labels) == {0}
+
+
+def test_audited_language_uses_its_calibrated_threshold():
+    cfg = load_config()
+    cfg["validate"]["accept_cer_by_lang"] = {"ta": 0.6}
+    r = judge(SEG, LID, "ta", TA, TA, 0.3, 0.9, (14.0, 3.0, 50), cfg)
+    assert r["decision"] == "accept"
+    r = judge(SEG, LID | {"lid_lang": "kn"}, "kn", TA, TA, 0.3, 0.9, None, cfg)
+    assert "asr_partial_agreement" in r["reasons"]

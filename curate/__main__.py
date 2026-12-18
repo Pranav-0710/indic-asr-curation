@@ -30,6 +30,7 @@ def main() -> None:
     parser.add_argument(
         "--engine", choices=["prisma", "checker"], help="asr: run one engine (both can run at once)"
     )
+    parser.add_argument("--lang", help="asr: only segments whose language (or runner-up) is this")
     args = parser.parse_args()
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
@@ -63,9 +64,9 @@ def run_stage(stage: str, args: argparse.Namespace, cfg: dict) -> None:
         from .asr import run_checker, run_prisma, transcribe_all
 
         if args.engine == "prisma":
-            run_prisma(work, cfg)
+            run_prisma(work, cfg, args.lang)
         elif args.engine == "checker":
-            run_checker(work, cfg)
+            run_checker(work, cfg, args.lang)
         else:
             transcribe_all(work, cfg)
     elif stage == "validate":

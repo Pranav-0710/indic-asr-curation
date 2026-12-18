@@ -75,7 +75,7 @@ def prisma_transcribe(path: Path, lang: str, limiter: RateLimiter, retries: int 
     raise RuntimeError("Prisma: retries exhausted")
 
 
-def run_prisma(work: Path, cfg: dict) -> None:
+def run_prisma(work: Path, cfg: dict, only: str | None = None) -> None:
     segments = {s["segment_id"]: s for s in read_jsonl(work / "segments.jsonl")}
     lid = read_jsonl(work / "lid.jsonl")
     out = work / "asr_prisma.jsonl"
@@ -83,6 +83,8 @@ def run_prisma(work: Path, cfg: dict) -> None:
     langs = cfg["languages"]
     jobs = []
     for row in lid:
+        if only and only not in (row["lid_lang"], row["lid_runner_up"]):
+            continue  # --lang: one language first (e.g. the one being human-audited)
         seg = segments[row["segment_id"]]
         if seg["duration_s"] < 0.3 or seg["speech_ratio"] == 0:
             continue  # nothing to hear; validation rejects it without spending credits
@@ -186,7 +188,7 @@ class Checker:
         return text, (float(np.mean(probs)) if probs else None)
 
 
-def run_checker(work: Path, cfg: dict) -> None:
+def run_checker(work: Path, cfg: dict, only: str | None = None) -> None:
     import soundfile as sf
 
     segments = {s["segment_id"]: s for s in read_jsonl(work / "segments.jsonl")}
@@ -195,6 +197,8 @@ def run_checker(work: Path, cfg: dict) -> None:
     done = {(r["segment_id"], r["lang"]) for r in read_jsonl(out)}
     jobs = []
     for row in lid:
+        if only and only not in (row["lid_lang"], row["lid_runner_up"]):
+            continue  # --lang: one language first (e.g. the one being human-audited)
         seg = segments[row["segment_id"]]
         if seg["duration_s"] < 0.3 or seg["speech_ratio"] == 0:
             continue
