@@ -31,12 +31,12 @@ from .common import read_jsonl, write_jsonl
 
 
 def pick_language(
-    sid: str, lid: dict, prisma: dict, checker: dict
+    sid: str, lid: dict, prisma: dict, checker: dict, margin: float = 0.05
 ) -> tuple[str, str, str, float | None, bool]:
     """(language, Prisma text, checker text, CER or None, results missing).
 
     LID's language is kept unless the runner-up was transcribed by both systems and agrees
-    clearly better (by more than 0.05 CER): the ASR vote overturns LID only with evidence.
+    clearly better (by more than `margin` CER): the ASR vote overturns LID only with evidence.
     CER is None when the checker has no result (or does not know the language), so a missing
     comparison is never mistaken for a disagreement."""
 
@@ -53,7 +53,7 @@ def pick_language(
     if first is None:
         return lid["lid_lang"], "", "", None, True
     runner = candidate(lid["lid_runner_up"]) if lid["lid_runner_up"] else None
-    if runner and first[3] is not None and runner[3] is not None and runner[3] < first[3] - 0.05:
+    if runner and first[3] is not None and runner[3] is not None and runner[3] < first[3] - margin:
         return (*runner, False)
     return (*first, False)
 
@@ -92,7 +92,7 @@ def judge(
         soft.append("asr_missing")  # the run is incomplete, not the data bad: rerun asr
     elif not letters:
         hard.append("empty_transcript")
-    elif seg["speech_ratio"] < 0.15 and letters > 10:
+    elif seg["speech_ratio"] < v["silence_speech_ratio"] and letters > 10:
         hard.append("text_over_silence")
     if seg["digital_silence_share"] > v["max_digital_silence_share"]:
         hard.append("digital_silence")
@@ -100,7 +100,7 @@ def judge(
         hard.append("repetition_loop")
     if letters and compared and cer_value > v["reject_cer"]:
         hard.append("asr_disagree")
-    if alpha and own_script < 0.3 and latin < 0.6:
+    if alpha and own_script < v["wrong_script_share"] and latin < v["latin_ok_share"]:
         hard.append("wrong_script")
     if rate_band and letters:
         med, mad, _ = rate_band
@@ -110,9 +110,18 @@ def judge(
     # --- soft: a person should look ---
     if letters and compared and v["accept_cer"] < cer_value <= v["reject_cer"]:
         soft.append("asr_partial_agreement")
+    if compared and textnorm.letter_count(checker_text) >= 10:
+        # Only Prisma's text ships, so a shipped transcript much shorter than the second opinion
+        # is a likely truncation even when the CER is within an audited language's threshold.
+        if letters < v["min_length_ratio"] * textnorm.letter_count(checker_text):
+            soft.append("shipped_text_shorter")
     if letters and not compared and not missing:
         soft.append("no_second_opinion")  # checker lacks this language: a person must confirm
-    if alpha and 0.3 <= own_script < v["script_min_share"] and latin < 0.6:
+    if (
+        alpha
+        and v["wrong_script_share"] <= own_script < v["script_min_share"]
+        and latin < v["latin_ok_share"]
+    ):
         soft.append("script_mixed")
     if rate_band and letters:
         med, mad, _ = rate_band
@@ -196,7 +205,9 @@ def validate_all(work: Path, cfg: dict) -> list[dict[str, Any]]:
     picked = {}
     for seg in segments:
         sid = seg["segment_id"]
-        picked[sid] = pick_language(sid, lid[sid], prisma, checker)
+        picked[sid] = pick_language(
+            sid, lid[sid], prisma, checker, cfg["validate"]["overturn_margin"]
+        )
 
     # Pass 1: the speaking-rate band of each language, from segments the two systems agree on.
     samples = []
@@ -205,7 +216,7 @@ def validate_all(work: Path, cfg: dict) -> list[dict[str, Any]]:
         letters = textnorm.letter_count(ptext)
         if letters and agreement is not None:
             cps = letters / max(seg["duration_s"] * max(seg["speech_ratio"], 0.05), 0.1)
-            samples.append((lang, cps, agreement <= 0.15))  # rate band: tight agreement only
+            samples.append((lang, cps, agreement <= cfg["validate"]["rate_band_max_cer"]))
     bands = rate_bands(samples)
 
     rows = []

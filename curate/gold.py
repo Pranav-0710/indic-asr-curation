@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 import html
 import json
+import math
 import random
 import shutil
 import sys
@@ -169,6 +170,12 @@ def calibrate(work: Path, labels_path: Path, target: float) -> dict:
         )
     ok = [r for r in table if r["audited"] >= 5 and (r["precision"] or 0) >= target]
     chosen = max(ok, key=lambda r: r["cer_max"]) if ok else None
+    # Never extrapolate past the evidence: the threshold may not exceed the highest CER that
+    # was actually audited below it (a band with no audited segment says nothing).
+    accept_cer = None
+    if chosen:
+        seen = max(c for c, *_ in pts if c <= chosen["cer_max"])
+        accept_cer = min(chosen["cer_max"], math.floor(seen * 100) / 100)
     # The full pipeline (every rule, not just CER) against the human, unweighted counts.
     confusion: dict[str, dict[str, int]] = {}
     verdicts: dict[str, int] = {}
@@ -181,7 +188,9 @@ def calibrate(work: Path, labels_path: Path, target: float) -> dict:
         "verdicts": verdicts,
         "target_precision": target,
         "table": table,
-        "chosen_accept_cer": chosen["cer_max"] if chosen else None,
+        "chosen_accept_cer": accept_cer,
+        "grid_choice": chosen["cer_max"] if chosen else None,
+        "errors_found": sum(1 for _, g, *_ in pts if not g),
         "pipeline_vs_human": confusion,
         "note": "precision and yield weighted by inverse sampling fraction per CER stratum",
     }

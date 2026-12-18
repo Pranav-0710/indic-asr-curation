@@ -14,7 +14,8 @@ segment:
   precut_max_s: 30.0        # a source this short is already one utterance: trim, do not re-split
   vad_threshold: 0.5
   bleed_db: 6.0             # stereo: speech louder on the other channel is that speaker's bleed
-  diar_step_s: 2.5          # pyannote window step (default 1 s): 2x faster on CPU, same speakers
+  diar_step_s: 2.5          # pyannote segmentation window step (default 1 s): 2x faster on CPU
+  min_turns_per_min: 1.0     # fewer speaker changes than this: one voice, not two
 
 lid:
   windows_s: 20
@@ -44,7 +45,7 @@ validate:
   # Agreement between the two independent transcripts (character error rate, normalised text).
   accept_cer: 0.15            # default for a language until a human audit says otherwise
   accept_cer_by_lang:         # set from a blind human audit (python -m curate.gold calibrate)
-    ta: 0.60                  # 48/48 audited Tamil segments with CER <= 0.6 were correct
+    ta: 0.50                  # blind audit: 48/48 correct up to CER 0.50; nothing audited above
   reject_cer: 0.60            # beyond this the two systems heard different things
   min_speech_ratio: 0.35
   max_clipped_share: 0.005
@@ -57,6 +58,12 @@ validate:
   rate_mad_k_reject: 5.0
   max_repeat_run: 4           # the same word this many times in a row: a decoding loop
   max_compression_ratio: 2.4  # highly compressible text: repetition the run check missed
+  min_length_ratio: 0.75      # shipped text shorter than this share of the second opinion: review
+  overturn_margin: 0.05       # the runner-up language must agree better by this much CER
+  silence_speech_ratio: 0.15  # text on a segment with less speech than this: hallucination
+  wrong_script_share: 0.30    # below this share of own-script letters: wrong language decoded
+  latin_ok_share: 0.60        # ...unless it is mostly Latin (an English turn)
+  rate_band_max_cer: 0.15     # speaking-rate bands are learned from segments this agreed
 
 split:
   dev_share: 0.10

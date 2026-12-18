@@ -338,3 +338,26 @@ def test_minority_language_in_a_call_goes_to_review():
     te = "ఇంటీరియర్ వర్క్ లా ఎప్పుడి పోచ్చు సరే"
     r = judge(SEG, lid, "te", te, te, 0.0, 0.9, None, CFG)
     assert r["decision"] == "review" and "minority_language_in_call" in r["reasons"]
+
+
+def test_shipped_transcript_much_shorter_than_second_opinion_goes_to_review():
+    full = "அவங்க வீட்டுக்கு நாளைக்கு காலையில போயிட்டு வரேன்னு சொன்னாங்க"
+    cut = "அவங்க வீட்டுக்கு நாளைக்கு"
+    r = judge(SEG, LID | {"lid_lang": "ta"}, "ta", cut, full, 0.1, 0.9, None, CFG)
+    assert "shipped_text_shorter" in r["reasons"]
+    r = judge(SEG, LID | {"lid_lang": "ta"}, "ta", full, cut, 0.1, 0.9, None, CFG)
+    assert "shipped_text_shorter" not in r["reasons"]
+
+
+def test_labels_that_never_alternate_are_one_voice():
+    from curate.export import speaker_id
+    from curate.segment import turns_per_min
+
+    speech = np.ones(6000 * 10, bool)  # 10 minutes
+    drift = np.r_[np.zeros(30000, int), np.ones(30000, int)]  # one switch in 10 min
+    talk = np.repeat(np.arange(80) % 2, 750)  # a change every 7.5 s
+    assert turns_per_min(drift, speech) < 1 < turns_per_min(talk, speech)
+    seg = {"source_id": "abc", "speaker_local": "abc:spk1"}
+    assert speaker_id(seg, {"abc": 0.1}, CFG) == "abc:spk0"
+    assert speaker_id(seg, {"abc": 8.0}, CFG) == "abc:spk1"
+    assert speaker_id(seg, {}, CFG) == "abc:spk1"  # clips and dual-channel calls

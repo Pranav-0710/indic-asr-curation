@@ -156,6 +156,18 @@ class Vad:
         )
 
 
+def turns_per_min(speaker: np.ndarray, speech: np.ndarray) -> float:
+    """Speaker-label changes per minute of speech: the diarizer's health check.
+
+    A two-party phone call changes speaker several times a minute (5-8 on the calls here that
+    separated cleanly). Two labels that change less than once a minute are not two people
+    taking turns but one voice split by slow drift in the channel."""
+    lab = speaker[speech.astype(bool)]
+    if len(lab) < 2:
+        return 0.0
+    return float((lab[1:] != lab[:-1]).sum()) / (len(lab) * FRAME_S / 60)
+
+
 class Diarizer:
     """Who spoke when, in a mono mix of several speakers.
 

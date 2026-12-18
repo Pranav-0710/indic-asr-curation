@@ -17,14 +17,18 @@ import hashlib
 import json
 import shutil
 from collections import Counter, defaultdict
+from importlib.metadata import version
 from pathlib import Path
 from typing import Any
 
+import numpy as np
+
 from .asr import CHECKER, CHECKER_REVISION
 from .common import read_jsonl, write_jsonl
+from .segment import turns_per_min
 
-VAD_MODEL = "silero-vad 5.1.2"
-DIAR_MODEL = "pyannote/speaker-diarization-3.1"
+VAD_MODEL = f"silero-vad {version('silero-vad')}"
+DIAR_MODEL = "pyannote/segmentation-3.0 (overlap) + speechbrain/spkrec-ecapa-voxceleb (speakers)"
 LID_MODEL = "speechbrain/lang-id-voxlingua107-ecapa"
 PRIMARY_ASR = "gnani prisma v2.5 (REST /stt/v3)"
 
@@ -71,10 +75,30 @@ def split_of(group: str, dev: float, test: float) -> str:
     return "test" if u < test else "dev" if u < test + dev else "train"
 
 
+def diarizer_health(work: Path) -> dict[str, float]:
+    """Speaker-label changes per minute of speech, per mono call (from the cached tracks)."""
+    out = {}
+    for path in (work / "tracks").glob("*_ecapa.npz"):
+        t = np.load(path)
+        if "speaker" in t.files:
+            out[path.name.split("_")[0]] = round(turns_per_min(t["speaker"], t["speech"]), 2)
+    return out
+
+
+def speaker_id(seg: dict, turns: dict[str, float], cfg: dict) -> str:
+    """The call-scoped speaker ID; one ID for the whole call when the diarizer's labels do not
+    alternate (see segment.turns_per_min): two IDs for one voice would be worse than one."""
+    rate = turns.get(seg["source_id"])
+    if rate is not None and rate < cfg["segment"]["min_turns_per_min"]:
+        return f"{seg['source_id']}:spk0"
+    return seg["speaker_local"]
+
+
 def build_rows(work: Path, cfg: dict) -> list[dict[str, Any]]:
     segments = {s["segment_id"]: s for s in read_jsonl(work / "segments.jsonl")}
     lid = {r["segment_id"]: r for r in read_jsonl(work / "lid.jsonl")}
     sources = {s["source_id"]: s for s in read_jsonl(work / "sources.jsonl")}
+    turns = diarizer_health(work)
     rows = []
     for v in read_jsonl(work / "validated.jsonl"):
         seg, li = segments[v["segment_id"]], lid[v["segment_id"]]
@@ -111,7 +135,8 @@ def build_rows(work: Path, cfg: dict) -> list[dict[str, Any]]:
                         "lid_raw_p",
                     )
                 },
-                "speaker_id": seg["speaker_local"],
+                "speaker_id": speaker_id(seg, turns, cfg),
+                "source_turns_per_min": turns.get(seg["source_id"]),
                 "source_file": seg["source_file"],
                 "source_sha256": src["source_sha256"],
                 "source_layout": seg["layout"],
@@ -200,7 +225,7 @@ def dataset_card(stats: dict[str, Any], cfg: dict) -> str:
         f"{t['reject']['hours']} h rejected.",
         "",
         "| Language | Segments | Hours | Accept h | Review h | Reject h | Code-mixed | "
-        "Speakers (accepted) |",
+        "Speaker IDs (accepted; a clip counts as one) |",
         "|---|---:|---:|---:|---:|---:|---:|---:|",
     ]
     for lang, e in stats["by_language"].items():
