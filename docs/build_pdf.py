@@ -22,8 +22,8 @@ BROWSERS = [
 ]
 CSS = """
 @page { size: A4; margin: 16mm 15mm 16mm 15mm; }
-body { font-family: "Segoe UI", "Nirmala UI", "Noto Sans", sans-serif; font-size: 10pt;
-       line-height: 1.42; color: #1b1b1f; }
+body { font-family: "Segoe UI", "Nirmala UI", "Noto Sans", sans-serif; font-size: 9.7pt;
+       line-height: 1.4; color: #1b1b1f; }
 h1 { font-size: 18pt; margin: 0 0 4pt; }
 h2 { font-size: 13pt; margin: 14pt 0 4pt; border-bottom: 1px solid #ccd; padding-bottom: 2pt;
      break-after: avoid; }
