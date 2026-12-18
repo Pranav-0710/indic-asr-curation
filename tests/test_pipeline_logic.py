@@ -7,7 +7,7 @@ from curate import textnorm
 from curate.common import load_config, segment_id
 from curate.export import split_of
 from curate.lid import candidates, constrain
-from curate.segment import FRAME_S, cut_segments
+from curate.segment import FRAME_S, cluster, cut_segments
 from curate.validate import judge, pick_language, rate_bands
 
 CFG = load_config()
@@ -269,3 +269,27 @@ def test_split_is_deterministic_and_roughly_proportional():
     splits = [split_of(f"call{i}", 0.1, 0.1) for i in range(5000)]
     assert splits == [split_of(f"call{i}", 0.1, 0.1) for i in range(5000)]
     assert 0.07 < splits.count("test") / 5000 < 0.13
+
+
+# ---------- speaker clustering ----------
+
+
+def _blobs(centres, per, noise, seed=0):
+    rng = np.random.default_rng(seed)
+    pts = [c + noise * rng.standard_normal((per, len(c))) for c in centres]
+    emb = np.concatenate(pts)
+    return emb / np.linalg.norm(emb, axis=1, keepdims=True)
+
+
+def test_cluster_finds_two_speakers():
+    rng = np.random.default_rng(1)
+    a, b = rng.standard_normal(192), rng.standard_normal(192)
+    labels, k = cluster(_blobs([a, b], 40, 0.05))
+    assert k == 2
+    assert len(set(labels[:40])) == 1 and len(set(labels[40:])) == 1
+
+
+def test_cluster_keeps_one_speaker_as_one():
+    rng = np.random.default_rng(2)
+    labels, k = cluster(_blobs([rng.standard_normal(192)], 60, 0.05))
+    assert k == 1 and set(labels) == {0}

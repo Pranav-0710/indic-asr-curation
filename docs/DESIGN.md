@@ -53,9 +53,18 @@ cuts them:
 
 - **speech**: Silero VAD;
 - **speaker**: who is talking. *Dual-channel*: the channel itself, minus frames where the other
-  channel is ≥ 6 dB louder (that is the other speaker's voice bleeding through). *Mono*:
-  pyannote 3.1 diarization. *Clips*: one speaker by construction;
-- **overlap**: two voices at once (pyannote's overlap output).
+  channel is ≥ 6 dB louder (that is the other speaker's voice bleeding through). *Mono*: ECAPA
+  speaker embeddings of 1.5 s speech windows, clustered over the whole call (cosine, average
+  linkage, number of speakers chosen by silhouette); each frame takes the majority label of the
+  windows covering it. *Clips*: one speaker by construction;
+- **overlap**: the number of simultaneous speakers per frame, from pyannote 3.1's segmentation
+  model.
+
+This is pyannote 3.1's own two-step design with a cheaper second step. The full pipeline ran at
+0.5–1× real time on this laptop's CPU; this version runs at 0.15× with the same speaker
+counts on the calls I checked, and on a GPU the full pipeline is a drop-in swap. One finding
+on the way: quiet telephone audio is full of denormal floats, which made every neural stage
+5–10× slower on CPU until the package set the processor to flush them to zero.
 
 The cut: take runs of one speaker's speech; merge runs separated by < 0.5 s; **cut out overlap**
 (a transcript of two voices is never a valid single-speaker label); split anything over 20 s at

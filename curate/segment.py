@@ -157,9 +157,25 @@ class Vad:
 
 
 class Diarizer:
-    def __init__(self, step_s: float | None = None) -> None:
+    """Who spoke when, in a mono mix of several speakers.
+
+    The same two-step design as pyannote 3.1, with a faster second step for CPU:
+    1. pyannote's segmentation model (powerset, sliding 10 s windows) gives the number of
+       people speaking in every frame: this is the **overlap** track;
+    2. speaker identity: ECAPA embeddings (SpeechBrain, VoxCeleb) of 1.5 s speech windows,
+       clustered over the whole call (cosine, average linkage; the number of speakers chosen
+       by silhouette among 1-3). Each speech frame takes the majority label of the windows
+       covering it.
+    pyannote's own step 2 (embedding every speaker of every window) ran at 0.5-1x real time
+    here, too slow for a CPU demo; on a GPU the full pipeline is the drop-in choice.
+    """
+
+    WIN_S, HOP_S = 1.5, 0.75
+
+    def __init__(self, step_s: float | None = None, savedir: Path | None = None) -> None:
         import torch
         from pyannote.audio import Pipeline
+        from speechbrain.inference.speaker import EncoderClassifier
 
         self.pipeline = Pipeline.from_pretrained(
             "pyannote/speaker-diarization-3.1", use_auth_token=os.environ["HF_TOKEN"]
@@ -167,29 +183,95 @@ class Diarizer:
         self.pipeline.to(torch.device("cpu"))
         if step_s:
             self.pipeline._segmentation.step = step_s
+        self.encoder = EncoderClassifier.from_hparams(
+            source="speechbrain/spkrec-ecapa-voxceleb",
+            savedir=str(savedir or Path("models/spk")),
+            run_opts={"device": "cpu"},
+        )
 
-    def tracks(self, x: np.ndarray, rate: int, n: int) -> tuple[np.ndarray, np.ndarray, int]:
+    def overlap(self, x: np.ndarray, rate: int, n: int) -> np.ndarray:
         import torch
 
-        started = time.perf_counter()
-        seen: set[str] = set()
-
-        def hook(step: str, _artifact, file=None, total=None, completed=None) -> None:
-            if total is not None and completed == total and step not in seen:
-                seen.add(step)
-                print(f"  diarize {step}: {time.perf_counter() - started:.0f} s", flush=True)
-
-        result = self.pipeline(
-            {"waveform": torch.from_numpy(x)[None], "sample_rate": rate}, hook=hook
+        file = {"waveform": torch.from_numpy(x)[None], "sample_rate": rate}
+        segs = self.pipeline.get_segmentations(file)
+        count = self.pipeline.speaker_count(
+            segs, self.pipeline._segmentation.model.receptive_field, warm_up=(0.0, 0.0)
         )
-        labels = {label: i for i, label in enumerate(result.labels())}
+        sw, data = count.sliding_window, count.data[:, 0]
+        t = np.arange(n) * FRAME_S + FRAME_S / 2
+        idx = np.clip(
+            ((t - sw.start - sw.duration / 2) / sw.step).round().astype(int), 0, len(data) - 1
+        )
+        return data[idx] >= 2
+
+    def embed(self, x: np.ndarray, rate: int, starts: list[int]) -> np.ndarray:
+        import torch
+
+        win = int(self.WIN_S * rate)
+        out = []
+        for i in range(0, len(starts), 64):
+            batch = torch.from_numpy(np.stack([x[s : s + win] for s in starts[i : i + 64]]))
+            with torch.inference_mode():
+                out.append(self.encoder.encode_batch(batch)[:, 0].numpy())
+        emb = np.concatenate(out)
+        return emb / np.linalg.norm(emb, axis=1, keepdims=True).clip(1e-9)
+
+    def tracks(
+        self, x: np.ndarray, rate: int, n: int, speech: np.ndarray
+    ) -> tuple[np.ndarray, np.ndarray, int]:
+        started = time.perf_counter()
+        overlap = self.overlap(x, rate, n)
+        print(f"  diarize overlap: {time.perf_counter() - started:.0f} s", flush=True)
+        clean = speech & ~overlap
+        win, hop = int(self.WIN_S / FRAME_S), int(self.HOP_S / FRAME_S)
+        frames = [f for f in range(0, n - win, hop) if clean[f : f + win].mean() >= 0.6]
         speaker = np.full(n, -1, int)
-        count = np.zeros(n, int)
-        for turn, _, label in result.itertracks(yield_label=True):
-            a, b = int(turn.start / FRAME_S), int(np.ceil(turn.end / FRAME_S))
-            speaker[a:b] = labels[label]
-            count[a:b] += 1
-        return speaker, count >= 2, len(labels)
+        if len(frames) < 4:
+            speaker[speech] = 0
+            return speaker, overlap, 1
+        emb = self.embed(x, rate, [int(f * FRAME_S * rate) for f in frames])
+        labels, k = cluster(emb)
+        votes = np.zeros((n, k))
+        for f, lab in zip(frames, labels, strict=True):
+            votes[f : f + win, lab] += 1
+        has_vote = votes.sum(axis=1) > 0
+        # Speech frames no window covered take the label of the nearest covered frame.
+        covered = np.flatnonzero(has_vote)
+        nearest = covered[np.clip(np.searchsorted(covered, np.arange(n)), 0, len(covered) - 1)]
+        label = votes[nearest].argmax(axis=1)
+        speaker[speech] = label[speech]
+        print(
+            f"  diarize speakers: {k} from {len(frames)} windows, "
+            f"{time.perf_counter() - started:.0f} s",
+            flush=True,
+        )
+        return speaker, overlap, k
+
+
+def cluster(emb: np.ndarray, max_k: int = 3, min_silhouette: float = 0.08):
+    """Average-linkage cosine clustering; k in 1..max_k chosen by silhouette."""
+    from scipy.cluster.hierarchy import fcluster, linkage
+
+    tree = linkage(emb, method="average", metric="cosine")
+    dist = 1 - emb @ emb.T
+    best_k, best_s, best_lab = 1, min_silhouette, np.zeros(len(emb), int)
+    for k in range(2, max_k + 1):
+        lab = fcluster(tree, k, criterion="maxclust") - 1
+        if len(set(lab)) < k or min(np.bincount(lab)) < 3:
+            continue
+        s = silhouette(dist, lab)
+        if s > best_s + (0.05 if best_k > 1 else 0):  # an extra speaker must earn its place
+            best_k, best_s, best_lab = k, s, lab
+    return best_lab, best_k
+
+
+def silhouette(dist: np.ndarray, lab: np.ndarray) -> float:
+    ks = sorted(set(lab))
+    mean_to = np.stack([dist[:, lab == k].mean(axis=1) for k in ks], axis=1)
+    own = mean_to[np.arange(len(lab)), lab]
+    mean_to[np.arange(len(lab)), lab] = np.inf
+    other = mean_to.min(axis=1)
+    return float(np.mean((other - own) / np.maximum(own, other).clip(1e-9)))
 
 
 def dual_channel_tracks(x: np.ndarray, rate: int, vad: Vad, bleed_db: float, n: int):
@@ -219,7 +301,7 @@ def load_or_compute_tracks(
     """VAD and diarization tracks, cached per source: the expensive part runs once, and the cut
     rules (config `segment`) can change without re-diarizing."""
     sc, rate = cfg["segment"], cfg["audio"]["work_rate"]
-    key = f"vad{sc['vad_threshold']}_bleed{sc['bleed_db']}_step{sc['diar_step_s']}"
+    key = f"vad{sc['vad_threshold']}_bleed{sc['bleed_db']}_step{sc['diar_step_s']}_ecapa"
     path = work / "tracks" / f"{src['source_id']}_{key}.npz"
     if path.exists():
         return dict(np.load(path))
@@ -230,9 +312,10 @@ def load_or_compute_tracks(
     elif layout == "mono_mix":
         mono = x.mean(axis=1)
         assert diarizer is not None
-        spk, overlap, n_spk = diarizer.tracks(mono, rate, n)
+        speech = _fit(vad.frames(mono, rate), n)
+        spk, overlap, n_spk = diarizer.tracks(mono, rate, n, speech)
         tracks = {
-            "speech": _fit(vad.frames(mono, rate), n),
+            "speech": speech,
             "speaker": spk,
             "overlap": overlap,
             "n_speakers": np.array(n_spk),
@@ -334,7 +417,11 @@ def segment_all(sources: list[dict[str, Any]], work: Path, cfg: dict) -> list[di
     shutil.rmtree(work / "segments", ignore_errors=True)  # no stale clips from older cut rules
     vad = Vad(cfg["segment"]["vad_threshold"])
     needs_diarizer = any(s["layout"] == "mono_mix" for s in sources)
-    diarizer = Diarizer(cfg["segment"]["diar_step_s"]) if needs_diarizer else None
+    diarizer = (
+        Diarizer(cfg["segment"]["diar_step_s"], work.parent / "models" / "spk")
+        if needs_diarizer
+        else None
+    )
     rows: list[dict[str, Any]] = []
     for src in sources:
         got = segment_source(src, work, cfg, vad, diarizer)
