@@ -3,6 +3,8 @@
 **Jey Pranav** · Data + Solutions assignment, Gnani.ai · December 2026<br>
 Code: https://github.com/Pranav-0710/indic-asr-curation · runs end to end on the provided sample: `python -m curate all --src <audio folder>`
 
+![Headline results](headline.svg)
+
 **In short.**
 - **Output.** From 5.5 h of calls and clips, 4.59 h of speech: **3.09 h accepted (67 %)**,
   where two independent ASR systems agree and every audio and text check is clean. 1.38 h go
@@ -48,22 +50,11 @@ Bengali (≈53) and Tamil (≈48), with English mixed in.
 
 ## 2. The pipeline on one page
 
-```
-               ┌────────── per source ───────────┐  ┌──────────── per segment ────────────┐
- raw audio ──► │ ingest  → segment               │─►│ lid → asr (×2) → validate           │─► export
-               │ sha256    precut: trim          │  │ call   Prisma     hard fail → reject │   wav + manifest
-               │ probe     dual-channel: VAD per │  │ prior  IndicConf  soft doubt→ review │   splits by call
-               │ bandwidth   channel, bleed out  │  │        (+runner-  all clean → accept │   review queue
-               │ layout    mono: VAD + diarize,  │  │        up lang)                      │   dataset card
-               │             overlap cut out     │  │                                      │
-               └─────────────────────────────────┘  └──────────────────────────────────────┘
-       every stage: JSONL in, JSONL out, atomic writes, resumable; decision thresholds in one hashed config
-```
+![The six pipeline stages](pipeline.svg)
 
-Six stages, each a pure step from one JSONL file to the next. A stage can be rerun alone; the
-ASR stage appends one line per finished segment, so an interrupted run resumes without paying
-for audio twice. Every manifest row carries the source's SHA-256, the config hash and every
-model's version, so any label can be traced and reproduced.
+A stage can be rerun alone, and the ASR stage resumes where it stopped, so an interrupted run
+never pays for audio twice. Every manifest row carries the source's SHA-256, the config hash and
+every model's version, so any label can be traced and reproduced.
 
 ## 3. The seven questions
 
@@ -266,6 +257,8 @@ The whole sample went through the pipeline: 82 files, 5.51 h. Segmentation kept 
 speech in 2,791 segments (median 4.2 s, maximum 20 s). Silence, overlap and call turns under
 1 s were dropped; 4 pre-cut clips shorter than 1 s are kept and rejected as `too_short`.
 
+![Hours per language by decision](yield.svg)
+
 | Language | Segments | Hours | Accepted | Review | Rejected | Main reasons held back |
 |---|---:|---:|---:|---:|---:|---|
 | Kannada | 756 | 1.71 | 1.17 h (68 %) | 0.54 h | 0.00 h | cut through continuous speech, partial agreement |
@@ -290,8 +283,6 @@ Percentages are of each language's hours. What the numbers say:
 - **Speaker-wise data:** 0.90 h of the accepted audio comes from those three calls
   (`speakers_resolved: false`). Filtering on that field leaves 2.19 h of accepted segments
   that each hold one known speaker.
-- **Two 1-second clips were accepted as Telugu** ("okay madam" and similar). Their language is
-  genuinely ambiguous; a clip has no call to supply a prior.
 
 Each of the five main languages has train, dev and test audio, split by call or stand-alone
 clip, per language. With 3–4 calls per language, each test set is only 1–4 minutes: only clips

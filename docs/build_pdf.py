@@ -30,8 +30,8 @@ h2 { font-size: 13pt; margin: 14pt 0 4pt; border-bottom: 1px solid #ccd; padding
 h3 { font-size: 11pt; margin: 10pt 0 3pt; break-after: avoid; }
 p, li { margin: 3pt 0; }
 ul, ol { padding-left: 16pt; margin: 3pt 0; }
-table { border-collapse: collapse; margin: 6pt 0; font-size: 8.6pt; width: 100%;
-        break-inside: avoid; }
+table { border-collapse: collapse; margin: 6pt 0; font-size: 8.6pt; width: 100%; }
+tr { break-inside: avoid; }
 th, td { border: 1px solid #c8c8d0; padding: 2.5pt 5pt; vertical-align: top; }
 th { background: #eef0f5; text-align: left; }
 code { font-family: Consolas, monospace; font-size: 8.8pt; background: #f2f3f6;
@@ -41,6 +41,7 @@ pre { background: #f6f7f9; border: 1px solid #dde; padding: 6pt; font-size: 7.4p
 pre code { background: none; padding: 0; font-size: inherit; }
 hr { border: none; border-top: 1px solid #ccd; margin: 12pt 0 6pt; }
 a { color: #1d4ed8; text-decoration: none; }
+img { width: 100%; display: block; margin: 6pt 0; break-inside: avoid; }
 """
 
 
