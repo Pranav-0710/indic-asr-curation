@@ -358,7 +358,7 @@ def test_labels_that_never_alternate_are_one_voice():
     talk = np.repeat(np.arange(80) % 2, 750)  # a change every 7.5 s
     assert turns_per_min(drift, speech) < 1 < turns_per_min(talk, speech)
     seg = {"source_id": "abc", "speaker_local": "abc:spk1"}
-    assert speaker_id(seg, {"abc": 0.1}, CFG) == "abc:spk0"
+    assert speaker_id(seg, {"abc": 0.1}, CFG) == "abc:unresolved"
     assert speaker_id(seg, {"abc": 8.0}, CFG) == "abc:spk1"
     assert speaker_id(seg, {}, CFG) == "abc:spk1"  # clips and dual-channel calls
 
@@ -374,3 +374,21 @@ def test_planted_faults_change_the_text_as_described():
     assert truncate(0.3, end=False)(case, rng)["ptext"].startswith("four")
     assert loop(1, 5)(case, rng)["ptext"].endswith("ten ten ten ten ten ten")
     assert truncate(0.3, end=True)({"ptext": "too short"}, rng) is None
+
+
+def test_drift_removal_separates_speakers_hidden_by_a_slow_channel_change():
+    from curate.segment import cluster, remove_drift
+
+    rng = np.random.default_rng(0)
+    n, dim = 800, 16
+    voice = np.array([1.0, -1.0])[np.arange(n) // 6 % 2]  # turns of 6 windows
+    drift = np.linspace(-1, 1, n) * 6  # a channel change much bigger than the voices
+    emb = np.zeros((n, dim))
+    emb[:, 0] = drift
+    emb[:, 1] = voice
+    emb += rng.normal(0, 0.3, (n, dim))
+    emb /= np.linalg.norm(emb, axis=1, keepdims=True)
+    raw, _ = cluster(emb, max_k=2, min_silhouette=-1)
+    fixed, k = cluster(remove_drift(emb, 160))
+    agree = lambda lab: max((lab == (voice > 0)).mean(), (lab != (voice > 0)).mean())  # noqa: E731
+    assert agree(raw) < 0.7 and k == 2 and agree(fixed) > 0.9

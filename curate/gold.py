@@ -203,27 +203,34 @@ def calibrate(work: Path, labels_path: Path, target: float) -> dict:
 
 
 def sample_pairs(
-    work: Path, lang: str, n: int, lo: float, hi: float, exclude: Path | None, seed: int = 11
+    work: Path,
+    lang: str,
+    n: int,
+    lo: float,
+    hi: float,
+    exclude: list[Path] | None = None,
+    name: str = "pairs",
+    seed: int = 11,
 ) -> Path:
     """A held-out audit of the band a calibration loosened: fresh segments only.
 
     The first audit showed Prisma's text, which can prime the listener. Here the listener sees
     both transcripts as A and B in a random order and picks the right one(s); which side is
     Prisma is kept in pairs.json, not on the page."""
-    seen = set(json.loads(exclude.read_text(encoding="utf-8"))) if exclude else set()
+    seen = {sid for f in exclude or [] for sid in json.loads(f.read_text(encoding="utf-8"))}
     pool = [
         r
         for r in read_jsonl(work / "validated.jsonl")
         if r["language"] == lang
         and r["decision"] == "accept"
         and r["asr_cer"] is not None
-        and lo < r["asr_cer"] <= hi
+        and (lo < r["asr_cer"] <= hi or lo == 0 == r["asr_cer"])
         and r["segment_id"] not in seen
     ]
     rng = random.Random(seed)
     rng.shuffle(pool)
     picked = pool[:n]
-    out = work / "gold" / f"{lang}_pairs"
+    out = work / "gold" / f"{lang}_{name}"
     (out / "audio").mkdir(parents=True, exist_ok=True)
     items, key = [], {}
     for r in picked:
@@ -237,7 +244,7 @@ def sample_pairs(
         )
         items.append({"id": sid, "a": a, "b": b})
         key[sid] = {"prisma": "A" if prisma_first else "B", "cer": r["asr_cer"]}
-    (out / "index.html").write_text(pair_page(lang, items), encoding="utf-8")
+    (out / "index.html").write_text(pair_page(lang, items, name), encoding="utf-8")
     (out / "pairs.json").write_text(
         json.dumps({"pool": len(pool), "band": [lo, hi], "key": key}, indent=1), encoding="utf-8"
     )
@@ -245,7 +252,7 @@ def sample_pairs(
     return out / "index.html"
 
 
-def pair_page(lang: str, items: list[dict]) -> str:
+def pair_page(lang: str, items: list[dict], name: str = "pairs") -> str:
     data = json.dumps(items, ensure_ascii=False)
     return f"""<!DOCTYPE html>
 <html lang="{lang}"><head><meta charset="utf-8"><title>Pair audit: {html.escape(lang)}</title>
@@ -269,7 +276,7 @@ told which system wrote which. If neither is fully right, choose <b>neither</b>.
 <div id="list"></div>
 <script>
 const items = {data};
-const KEY = "pairs-{lang}";
+const KEY = "{name}-{lang}";
 const labels = JSON.parse(localStorage.getItem(KEY) || "{{}}");
 const verdicts = ["A right", "B right", "both right", "neither right", "can't tell"];
 function render() {{
@@ -301,7 +308,7 @@ function persist() {{ localStorage.setItem(KEY, JSON.stringify(labels)); }}
 function save() {{
   const blob = new Blob([JSON.stringify(labels, null, 1)], {{type: "application/json"}});
   const a = document.createElement("a");
-  a.href = URL.createObjectURL(blob); a.download = "labels_{lang}_pairs.json"; a.click();
+  a.href = URL.createObjectURL(blob); a.download = "labels_{lang}_{name}.json"; a.click();
 }}
 render();
 </script></body></html>
@@ -362,7 +369,8 @@ def main() -> None:
     pa.add_argument("--lang", required=True)
     pa.add_argument("--n", type=int, default=30)
     pa.add_argument("--band", type=float, nargs=2, default=(0.15, 0.50))
-    pa.add_argument("--exclude", type=Path, help="labels file of an earlier audit")
+    pa.add_argument("--exclude", type=Path, nargs="*", help="labels files of earlier audits")
+    pa.add_argument("--name", default="pairs", help="audit name: output folder and labels file")
     sc = sub.add_parser("score-pairs")
     sc.add_argument("--labels", type=Path, required=True)
     sc.add_argument("--key", type=Path, required=True)
@@ -373,7 +381,7 @@ def main() -> None:
     if args.cmd == "sample":
         sample(args.work, args.lang, args.n)
     elif args.cmd == "pairs":
-        sample_pairs(args.work, args.lang, args.n, *args.band, args.exclude)
+        sample_pairs(args.work, args.lang, args.n, *args.band, args.exclude, args.name)
     elif args.cmd == "score-pairs":
         score_pairs(args.labels, args.key)
     else:

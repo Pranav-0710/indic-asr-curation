@@ -25,7 +25,7 @@ import numpy as np
 
 from .asr import CHECKER, CHECKER_REVISION
 from .common import read_jsonl, write_jsonl
-from .segment import turns_per_min
+from .segment import tracks_key, turns_per_min
 
 VAD_MODEL = f"silero-vad {version('silero-vad')}"
 DIAR_MODEL = "pyannote/segmentation-3.0 (overlap) + speechbrain/spkrec-ecapa-voxceleb (speakers)"
@@ -75,22 +75,30 @@ def split_of(group: str, dev: float, test: float) -> str:
     return "test" if u < test else "dev" if u < test + dev else "train"
 
 
-def diarizer_health(work: Path) -> dict[str, float]:
-    """Speaker-label changes per minute of speech, per mono call (from the cached tracks)."""
+def diarizer_health(work: Path, cfg: dict) -> dict[str, float]:
+    """Speaker-label changes per minute of speech, per mono call (from the cached tracks of the
+    current configuration)."""
     out = {}
-    for path in (work / "tracks").glob("*_ecapa.npz"):
+    for path in (work / "tracks").glob(f"*_{tracks_key(cfg)}.npz"):
         t = np.load(path)
         if "speaker" in t.files:
             out[path.name.split("_")[0]] = round(turns_per_min(t["speaker"], t["speech"]), 2)
     return out
 
 
-def speaker_id(seg: dict, turns: dict[str, float], cfg: dict) -> str:
-    """The call-scoped speaker ID; one ID for the whole call when the diarizer's labels do not
-    alternate (see segment.turns_per_min): two IDs for one voice would be worse than one."""
+def speakers_resolved(seg: dict, turns: dict[str, float], cfg: dict) -> bool:
+    """False for a mono call whose speaker labels do not alternate like a conversation (see
+    segment.turns_per_min): the diarizer could not tell its voices apart, so a segment may
+    hold more than one speaker. Clips and dual-channel calls are resolved by construction."""
     rate = turns.get(seg["source_id"])
-    if rate is not None and rate < cfg["segment"]["min_turns_per_min"]:
-        return f"{seg['source_id']}:spk0"
+    return rate is None or rate >= cfg["segment"]["min_turns_per_min"]
+
+
+def speaker_id(seg: dict, turns: dict[str, float], cfg: dict) -> str:
+    """The call-scoped speaker ID, or `<source>:unresolved` where the voices were not
+    separated: a made-up split into two IDs would be worse than an honest unknown."""
+    if not speakers_resolved(seg, turns, cfg):
+        return f"{seg['source_id']}:unresolved"
     return seg["speaker_local"]
 
 
@@ -98,7 +106,7 @@ def build_rows(work: Path, cfg: dict) -> list[dict[str, Any]]:
     segments = {s["segment_id"]: s for s in read_jsonl(work / "segments.jsonl")}
     lid = {r["segment_id"]: r for r in read_jsonl(work / "lid.jsonl")}
     sources = {s["source_id"]: s for s in read_jsonl(work / "sources.jsonl")}
-    turns = diarizer_health(work)
+    turns = diarizer_health(work, cfg)
     rows = []
     for v in read_jsonl(work / "validated.jsonl"):
         seg, li = segments[v["segment_id"]], lid[v["segment_id"]]
@@ -136,6 +144,7 @@ def build_rows(work: Path, cfg: dict) -> list[dict[str, Any]]:
                     )
                 },
                 "speaker_id": speaker_id(seg, turns, cfg),
+                "speakers_resolved": speakers_resolved(seg, turns, cfg),
                 "source_turns_per_min": turns.get(seg["source_id"]),
                 "source_file": seg["source_file"],
                 "source_sha256": src["source_sha256"],

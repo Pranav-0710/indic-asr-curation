@@ -184,7 +184,10 @@ class Diarizer:
 
     WIN_S, HOP_S = 1.5, 0.75
 
-    def __init__(self, step_s: float | None = None, savedir: Path | None = None) -> None:
+    def __init__(
+        self, step_s: float | None = None, savedir: Path | None = None, drift_s: float = 120.0
+    ) -> None:
+        self.drift_s = drift_s
         import torch
         from pyannote.audio import Pipeline
         from speechbrain.inference.speaker import EncoderClassifier
@@ -242,22 +245,46 @@ class Diarizer:
             speaker[speech] = 0
             return speaker, overlap, 1
         emb = self.embed(x, rate, [int(f * FRAME_S * rate) for f in frames])
-        labels, k = cluster(emb)
-        votes = np.zeros((n, k))
-        for f, lab in zip(frames, labels, strict=True):
-            votes[f : f + win, lab] += 1
-        has_vote = votes.sum(axis=1) > 0
-        # Speech frames no window covered take the label of the nearest covered frame.
-        covered = np.flatnonzero(has_vote)
-        nearest = covered[np.clip(np.searchsorted(covered, np.arange(n)), 0, len(covered) - 1)]
-        label = votes[nearest].argmax(axis=1)
-        speaker[speech] = label[speech]
+        labels, k = cluster(remove_drift(emb, int(self.drift_s / self.HOP_S)))
+        speaker = speaker_track(labels, k, frames, win, n, speech)
         print(
             f"  diarize speakers: {k} from {len(frames)} windows, "
             f"{time.perf_counter() - started:.0f} s",
             flush=True,
         )
         return speaker, overlap, k
+
+
+def remove_drift(emb: np.ndarray, window: int) -> np.ndarray:
+    """Subtract each embedding's running mean over `window` neighbours, then renormalise.
+
+    On several phone calls the channel drifts slowly (level, codec, line noise), and a slow
+    drift is a bigger difference between two halves of a call than two voices are. Clustering
+    raw embeddings then splits the call into time blocks of one label each. Removing the
+    running mean keeps what changes from turn to turn: the speaker. On calls where the raw
+    clustering already worked it changes nothing (measured on 5 calls)."""
+    from scipy.ndimage import uniform_filter1d
+
+    if window < 3 or len(emb) < 2 * window:
+        return emb
+    z = emb - uniform_filter1d(emb, size=window, axis=0, mode="nearest")
+    return z / np.linalg.norm(z, axis=1, keepdims=True).clip(1e-9)
+
+
+def speaker_track(
+    labels: np.ndarray, k: int, frames: list[int], win: int, n: int, speech: np.ndarray
+) -> np.ndarray:
+    """Per-frame speaker label from window labels: majority of the windows covering a frame;
+    speech frames no window covered take the label of the nearest covered frame."""
+    speaker = np.full(n, -1, int)
+    votes = np.zeros((n, k))
+    for f, lab in zip(frames, labels, strict=True):
+        votes[f : f + win, lab] += 1
+    covered = np.flatnonzero(votes.sum(axis=1) > 0)
+    nearest = covered[np.clip(np.searchsorted(covered, np.arange(n)), 0, len(covered) - 1)]
+    label = votes[nearest].argmax(axis=1)
+    speaker[speech] = label[speech]
+    return speaker
 
 
 def cluster(emb: np.ndarray, max_k: int = 3, min_silhouette: float = 0.08):
@@ -301,6 +328,15 @@ def _fit(mask: np.ndarray, n: int) -> np.ndarray:
     return np.pad(mask[:n], (0, max(0, n - len(mask))))
 
 
+def tracks_key(cfg: dict) -> str:
+    """Cache key of a source's tracks: every setting that changes them."""
+    sc = cfg["segment"]
+    return (
+        f"vad{sc['vad_threshold']}_bleed{sc['bleed_db']}_step{sc['diar_step_s']}"
+        f"_drift{sc['drift_window_s']}_ecapa"
+    )
+
+
 def load_or_compute_tracks(
     src: dict[str, Any],
     x: np.ndarray,
@@ -313,8 +349,7 @@ def load_or_compute_tracks(
     """VAD and diarization tracks, cached per source: the expensive part runs once, and the cut
     rules (config `segment`) can change without re-diarizing."""
     sc, rate = cfg["segment"], cfg["audio"]["work_rate"]
-    key = f"vad{sc['vad_threshold']}_bleed{sc['bleed_db']}_step{sc['diar_step_s']}_ecapa"
-    path = work / "tracks" / f"{src['source_id']}_{key}.npz"
+    path = work / "tracks" / f"{src['source_id']}_{tracks_key(cfg)}.npz"
     if path.exists():
         return dict(np.load(path))
     layout = src["layout"]
@@ -430,7 +465,11 @@ def segment_all(sources: list[dict[str, Any]], work: Path, cfg: dict) -> list[di
     vad = Vad(cfg["segment"]["vad_threshold"])
     needs_diarizer = any(s["layout"] == "mono_mix" for s in sources)
     diarizer = (
-        Diarizer(cfg["segment"]["diar_step_s"], work.parent / "models" / "spk")
+        Diarizer(
+            cfg["segment"]["diar_step_s"],
+            work.parent / "models" / "spk",
+            cfg["segment"]["drift_window_s"],
+        )
         if needs_diarizer
         else None
     )

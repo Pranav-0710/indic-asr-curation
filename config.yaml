@@ -15,7 +15,8 @@ segment:
   vad_threshold: 0.5
   bleed_db: 6.0             # stereo: speech louder on the other channel is that speaker's bleed
   diar_step_s: 2.5          # pyannote segmentation window step (default 1 s): 2x faster on CPU
-  min_turns_per_min: 1.0     # fewer speaker changes than this: one voice, not two
+  drift_window_s: 120       # speaker embeddings minus their 2-minute running mean (channel drift)
+  min_turns_per_min: 1.0    # fewer speaker changes than this: speakers not resolved
 
 lid:
   windows_s: 20
