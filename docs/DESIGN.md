@@ -245,22 +245,15 @@ but they are a biased sample and do not replace a blind audit.
 ### 3.7 Metadata
 
 One JSONL row per segment, **including rejects**, so yield and reasons can be audited:
-
-- **identity**: `segment_id` (hash of source SHA-256, channel, start, end: the same span gets
-  the same ID on any machine, in any run), `source_file`, `source_sha256`, `channel`,
-  `start_s`, `end_s`;
-- **audio**: `duration_s`, `sample_rate` (16 kHz), the source's original rate, channels and bit
-  depth, **effective bandwidth** and `narrowband`, SNR, clipped share, speech ratio, overlap and
-  crosstalk ratio;
-- **speaker**: `speaker_id` (call-scoped), the source layout, the call's speaker-turn rate;
-- **language**: final language, LID confidence, runner-up, the candidate set, the raw vote,
-  `code_mixed`, Latin share;
-- **text**: the shipped transcript, the checker transcript, CER/WER between them, checker
-  confidence, characters per second;
-- **decision**: `accept | review | reject`, all reasons, review priority, `pii` flags;
-- **split**: train/dev/test by **call**, never by segment, so no speaker or conversation
-  leaks from train into test;
-- **provenance**: config hash and the exact version of every model.
+**identity** (`segment_id`, a hash of source SHA-256, channel, start and end, stable across
+machines and runs; source file, channel, times); **audio** (duration, 16 kHz rate, the source's
+original format, *effective* bandwidth, SNR, clipping, speech ratio, overlap and crosstalk);
+**speaker** (`speaker_id`, `speakers_resolved`, the call's turn rate); **language** (final
+language, LID confidence, runner-up, candidate set, raw vote, `code_mixed`, Latin share);
+**text** (shipped and checker transcripts, CER/WER, checker confidence, characters per second);
+**decision** (accept, review or reject, every reason, review priority, PII flags); **split**
+(train/dev/test by call, never by segment); and **provenance** (config hash, every model's
+version).
 
 ## 4. Results on the sample
 
@@ -322,13 +315,10 @@ wrong, wrong language, or no speech. About 20 minutes for 4 minutes of audio.
 | 0.30–0.60 (highest audited: 0.50) | 12 | 12 | 0 | 0 | 0.70 |
 | > 0.60 (always rejected) | 10 | 7 | 3 | 0 | 0.71 |
 
-Read at face value: Prisma is right even where the systems disagree, the disagreement is the
-checker's error, and Tamil can loosen to 0.50, the highest audited CER. The only defects (3
-transcripts with missing words, which I marked "minor" although the page's guidance calls that
-"wrong") were in the band that is always rejected.
-
-I didn't trust it. One rater, an in-sample threshold, and one transcript on screen while
-listening. So before acting on it I ran a test designed to fail it.
+At face value, Prisma is right even where the systems disagree, and Tamil can loosen to 0.50.
+The only defects, 3 transcripts with missing words, were in the always-rejected band. But this
+was one rater, an in-sample threshold, and one transcript on screen while listening, so before
+acting on it I ran a test designed to fail it.
 
 **Audit 2: blind A/B, fresh segments.** 30 new Tamil segments (none from audit 1) from exactly
 the band the loosening would have accepted, CER 0.15–0.50. Each showed both transcripts as A
@@ -339,18 +329,11 @@ system was which (`curate.gold pairs`; the key stays off the page).
 |---|---:|---:|---:|---:|
 | 30 segments, CER 0.15–0.50 | **14** | **16** | 0 | 0 |
 
-Prisma's text was the better one in 47 % of these segments (95 % interval 30–64 %). That is
-nowhere near the 95 % needed to accept them unread, so Tamil stays at 0.15 and all 30 go to
-review, where the reviewer sees both transcripts. I never chose "both" or "neither", so the
-fairest reading is "which transcript is better", and either way it refutes audit 1's
-conclusion.
-
-What this says about audit 1: shown one fluent transcript, a listener hears it as right.
-Audit 1's 24 correct segments at CER ≤ 0.15, the band that *is* accepted, came from the same
-primed set-up. So the accepted set's precision is not human-verified; the planted failures
-(§4.3) measure the checks, but a blind audit of the accepted band is the next step (§6). The
-calibration tool keeps its evidence cap, and the config now takes a per-language threshold
-only from an A/B audit.
+Prisma's text was the better one in 47 % of these segments (95 % interval 30–64 %), nowhere
+near the 95 % needed to accept them unread. Tamil stays at 0.15, and all 30 go to review,
+where the reviewer sees both transcripts. (I never chose "both" or "neither", so read it as
+"which is better"; either way it refutes audit 1.) Shown one fluent transcript, a listener
+hears it as right. The config now takes a per-language threshold only from an A/B audit.
 
 ### 4.3 Planted failures: how often each check catches a known error
 
@@ -374,12 +357,9 @@ costs no API calls, uses no human labels, and was never used to tune the CER thr
 
 Three things this showed:
 
-- **What a looser threshold costs, measured.** I ran the same test with Tamil at 0.50, before
-  audit 2 overturned it. CER alone then no longer flags a Tamil transcript missing 30 % of its
-  words. With the length check at 75 % of the checker's letters, only 76 % of such truncations
-  were caught (56 % with the start missing). At 85 %, 93 % were caught (85 % with the start
-  missing), for a cost of 5 accepted segments in the whole dataset, so the check stays at 85 %.
-  At the default 0.15 the catch rate is 98–100 %.
+- **What a looser threshold costs, measured.** With Tamil at 0.50 (before audit 2), CER alone
+  missed 30 % truncations. The length check at 75 % of the checker's letters caught only 76 %
+  of them; at 85 %, 93 %, for a cost of 5 accepted segments overall, so it stays at 85 %.
 - **Single-word slips mostly pass, by design.** That is what "minor" means: a label with one
   wrong word in fifteen is still useful training data. 37 % are caught overall.
 - **A shared error is invisible to agreement.** If both systems write the same wrong text, only
@@ -390,24 +370,18 @@ Three things this showed:
 
 1. **Agreement on the wrong language.** In two Tamil calls, 43 short turns were labelled
    Telugu, and 2 of them had both systems agreeing on Telugu-script text, with nothing else
-   wrong. The rule "a turn in a language
-   other than its call's main one needs a person" caught what agreement could not.
+   wrong. The rule "a turn in a language other than its call's main one needs a person"
+   caught what agreement could not.
 2. **A diarizer that looked fine but wasn't.** Speaker counts looked plausible: 2 speakers in 11
    of 14 calls. Only measuring how often the labels alternate showed that most of those
    "two-speaker" calls were split into blocks of minutes, following channel drift, not voices.
    Removing the drift fixed 6 calls; the 3 it could not fix are flagged (§3.1).
-3. **Missing words.** The three audited Tamil transcripts with missing words were all rejected.
-4. **My own primed audit.** Audit 1 would have loosened Tamil and accepted about 0.11 h of
+3. **My own primed audit.** Audit 1 would have loosened Tamil and accepted about 0.11 h of
    transcripts that are wrong about half the time. A blind A/B audit caught it (§4.2).
-5. **Bugs of my own.** A code review before the full run found that the repetition-loop
-   check, measured on bytes as is usual for English, would have rejected long clean segments
-   in every Indic language (§3.5). A fact-check of this document against the data found 2 more
-   issues:
-   - a calibrated threshold could pass a truncated Prisma transcript, which led to the length
-     check;
-   - the audit's threshold reached past the audited range, which led to the evidence cap.
-
-   The planted failures then showed that the first length check was too loose (§4.3).
+4. **Bugs of my own.** A code review found that the repetition check, measured on bytes as
+   usual for English, would have rejected long clean Indic segments (§3.5). A fact-check of this
+   document against the data found that a loosened threshold could pass a truncated transcript,
+   which led to the length check (§4.3).
 
 The whole pipeline also runs from a fresh clone: following the README exactly, a clip, a
 two-channel call and a mono call went through every stage in 9 minutes, with no manual fixes.
@@ -434,30 +408,23 @@ Prisma cost, including a rerun of 399 re-segmented turns: 5.28 h × ₹20/h ≈ 
   language's speaking-rate band. So the pipeline shards across any number of workers, for
   example a job queue over object storage. Because every output is keyed by content, reruns
   are idempotent, and a crashed worker's file is simply picked up again.
-- **Use GPUs for the two heavy models.** Diarization would go back to pyannote's full pipeline,
-  and the checker would run as batched GPU inference. My CPU numbers scale linearly: about
-  15–18 machine-days per 1,000 h on one laptop. That is the reason to move to GPUs or a CPU
-  pool. I have not benchmarked GPU throughput here, so I quote no number for it.
-- **Use Prisma Batch, not REST.** 1,000 raw hours keeps about 840 h of speech, roughly 500 k
-  segments at this sample's 6 s mean. At 1 request/s that is about 6 days per API key. The
-  batch API avoids that limit by taking whole files. Cost is ₹20/h, so ≈ ₹20,000 per 1,000 h.
+- **GPUs for the two heavy models** (full pyannote, batched checker). On one CPU laptop the
+  measured rates come to 15–18 machine-days per 1,000 h. I have not benchmarked GPUs, so I
+  quote no number.
+- **Prisma Batch, not REST.** 1,000 raw hours is roughly 500 k segments, about 6 days at
+  1 request/s; the batch API takes whole files instead. ₹20/h, so ≈ ₹20,000 per 1,000 h.
 - **Human review is the real bottleneck.** The sample sent 26 % of segmented hours to review:
   about 220 h per 1,000 raw hours, or about 650 person-hours if review takes 3× real time (an
   assumption, not measured). Four levers bring that down:
-  - a blind A/B audit per language (30 segments, about 20 minutes of one native speaker's
-    time) to decide, with evidence, whether its threshold can loosen. In Tamil it said no,
-    which is as valuable as a yes;
-  - pre-select in the review page the transcript the evidence favours (the checker's
-    confidence was a lead in Tamil, §3.6), so most verdicts are one click;
+  - a blind A/B audit per language (30 segments, about 20 minutes of a native speaker) to
+    decide with evidence whether its threshold can loosen;
+  - pre-select the transcript the evidence favours (§3.6), so most verdicts are one click;
   - rank the queue, so the first hours of review recover the most data;
-  - monitor the diarizer's turn rate per call, so that calls where it failed go to a better
-    model instead of into the queue.
-- **Speakers across calls:** cluster the ECAPA embeddings corpus-wide to link the same person
-  in different calls. That gives speaker-disjoint test sets, and speaker counts that are real
-  rather than per call.
-- **Watch each run.** Every run produces a dataset card. A per-language accept rate that drifts
-  between runs, or a reason that suddenly dominates, is the alarm that an upstream system or
-  the audio changed.
+  - send calls that fail the diarizer's turn-rate check to a better model, not to the queue.
+- **Speakers across calls:** cluster ECAPA embeddings corpus-wide to link the same person in
+  different calls, for speaker-disjoint test sets.
+- **Watch each run.** A per-language accept rate that drifts between runs' dataset cards is
+  the alarm that an upstream system or the audio changed.
 
 ## 6. Limitations, honestly
 
