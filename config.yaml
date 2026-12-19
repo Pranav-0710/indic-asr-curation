@@ -47,9 +47,10 @@ validate:
   accept_cer: 0.15            # default for a language until a human audit says otherwise
   # Per-language overrides, only from a blind audit that shows both transcripts in random order
   # (python -m curate.gold pairs / score-pairs). Tamil: a single-transcript audit suggested 0.50
-  # (48/48 correct), but the A/B audit of the 0.15-0.50 band found Prisma right in 14/30, so
-  # Tamil stays on the default.
-  accept_cer_by_lang: {}
+  # (48/48 correct), but the A/B audit of the 0.15-0.50 band found Prisma right in 14/30. An A/B
+  # audit of the accepted band (0-0.15) found 26/30, every error above CER 0.04; a fresh A/B
+  # audit of 0-0.04, with the rule "apply only if >= 28/30" fixed before labelling, found 30/30.
+  accept_cer_by_lang: {ta: 0.04}
   reject_cer: 0.60            # beyond this the two systems heard different things
   min_speech_ratio: 0.35
   max_clipped_share: 0.005
