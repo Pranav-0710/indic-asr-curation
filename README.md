@@ -157,6 +157,3 @@ Tests: `uv run pytest` (decision logic; no audio or models needed). Lint: `uv ru
 
 ---
 
-<sub>🔒 No audio, transcript or speaker data is committed: `data/`, `work/` and `out/` are git-ignored.
-Model versions are pinned to commits. Built with an AI coding assistant under my direction; the design
-decisions and all four Tamil audits are mine. — Jey Pranav</sub>
