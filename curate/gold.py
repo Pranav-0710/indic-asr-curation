@@ -23,6 +23,7 @@ import html
 import json
 import math
 import random
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -31,6 +32,19 @@ from .common import load_config, read_jsonl
 
 BINS = [(0.0, 0.05), (0.05, 0.15), (0.15, 0.3), (0.3, 0.6), (0.6, 10.0)]
 GOOD = {"correct", "minor"}
+
+
+def script_json(value: object) -> str:
+    """JSON that is safe inside <script>: no "<" can close the element or open a comment."""
+    data = json.dumps(value, ensure_ascii=False)
+    return data.replace("<", "\\u003c").replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
+
+
+def safe_name(value: str) -> str:
+    """Language codes and audit names go into file names, HTML and JS: letters, digits, _ and -."""
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,40}", value):
+        raise argparse.ArgumentTypeError(f"{value!r}: use letters, digits, _ or - only")
+    return value
 
 
 def sample(work: Path, lang: str, n: int, seed: int = 7) -> Path:
@@ -69,7 +83,7 @@ def sample(work: Path, lang: str, n: int, seed: int = 7) -> Path:
 
 
 def page(lang: str, items: list[dict]) -> str:
-    data = json.dumps(items, ensure_ascii=False)
+    data = script_json(items)
     return f"""<!DOCTYPE html>
 <html lang="{lang}"><head><meta charset="utf-8"><title>Gold set: {html.escape(lang)}</title>
 <style>
@@ -262,7 +276,7 @@ def sample_pairs(
 
 
 def pair_page(lang: str, items: list[dict], name: str = "pairs") -> str:
-    data = json.dumps(items, ensure_ascii=False)
+    data = script_json(items)
     return f"""<!DOCTYPE html>
 <html lang="{lang}"><head><meta charset="utf-8"><title>Pair audit: {html.escape(lang)}</title>
 <style>
@@ -369,17 +383,19 @@ def main() -> None:
     p = argparse.ArgumentParser(prog="curate.gold")
     sub = p.add_subparsers(dest="cmd", required=True)
     s = sub.add_parser("sample")
-    s.add_argument("--lang", required=True)
+    s.add_argument("--lang", required=True, type=safe_name)
     s.add_argument("--n", type=int, default=60)
     c = sub.add_parser("calibrate")
     c.add_argument("--labels", type=Path, required=True)
     c.add_argument("--target", type=float, default=0.95)
     pa = sub.add_parser("pairs")
-    pa.add_argument("--lang", required=True)
+    pa.add_argument("--lang", required=True, type=safe_name)
     pa.add_argument("--n", type=int, default=30)
     pa.add_argument("--band", type=float, nargs=2, default=(0.15, 0.50))
     pa.add_argument("--exclude", type=Path, nargs="*", help="labels files of earlier audits")
-    pa.add_argument("--name", default="pairs", help="audit name: output folder and labels file")
+    pa.add_argument(
+        "--name", default="pairs", type=safe_name, help="audit name: output folder and labels file"
+    )
     sc = sub.add_parser("score-pairs")
     sc.add_argument("--labels", type=Path, required=True)
     sc.add_argument("--key", type=Path, required=True)

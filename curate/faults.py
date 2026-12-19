@@ -193,6 +193,10 @@ def run(work: Path, cfg: dict, seed: int = 3) -> dict[str, Any]:
     return results
 
 
+def pct(x: float | None) -> str:
+    return "n/a" if x is None else f"{x:.0%}"
+
+
 def table(results: dict[str, Any]) -> str:
     lines = [
         "| Planted failure | Planted | Caught | Rejected | Main signal |",
@@ -201,7 +205,7 @@ def table(results: dict[str, Any]) -> str:
     for f in results["faults"].values():
         top = ", ".join(f"`{r}`" for r, _ in f["top_reasons"][:2]) or "none"
         lines.append(
-            f"| {f['description']} | {f['planted']} | {f['caught']:.0%} | {f['rejected']:.0%} "
+            f"| {f['description']} | {f['planted']} | {pct(f['caught'])} | {pct(f['rejected'])} "
             f"| {top} |"
         )
     return "\n".join(lines)

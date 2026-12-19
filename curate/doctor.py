@@ -45,10 +45,11 @@ def run(work: Path) -> bool:
         )
     ]
     ffmpeg = shutil.which("ffmpeg")
+    ffprobe = shutil.which("ffprobe")
     results.append(
         check(
-            bool(ffmpeg),
-            "ffmpeg on PATH" if ffmpeg else "ffmpeg not found",
+            bool(ffmpeg and ffprobe),
+            "ffmpeg and ffprobe on PATH" if ffmpeg and ffprobe else "ffmpeg or ffprobe not found",
             "Install ffmpeg and reopen the terminal:\n"
             "  Windows: winget install Gyan.FFmpeg\n"
             "  macOS:   brew install ffmpeg\n"

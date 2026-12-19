@@ -13,6 +13,7 @@ a wrong prior, which a human should see.
 
 from __future__ import annotations
 
+import os
 from collections import defaultdict
 from pathlib import Path
 from typing import Any
@@ -22,6 +23,7 @@ import numpy as np
 from .common import read_jsonl, write_jsonl
 
 MODEL = "speechbrain/lang-id-voxlingua107-ecapa"
+REVISION = "0253049ae131d6a4be1c4f0d8b0ff483a0f8c8e9"  # pinned
 
 
 class LanguageId:
@@ -29,9 +31,15 @@ class LanguageId:
         import torch
         from speechbrain.inference.classifiers import EncoderClassifier
 
-        torch.set_num_threads(12)
+        torch.set_num_threads(min(12, os.cpu_count() or 1))
+        from speechbrain.utils.fetching import LocalStrategy
+
         self.clf = EncoderClassifier.from_hparams(
-            source=MODEL, savedir=str(savedir), run_opts={"device": "cpu"}
+            source=MODEL,
+            revision=REVISION,
+            savedir=str(savedir),
+            run_opts={"device": "cpu"},
+            local_strategy=LocalStrategy.COPY,  # symlinks need admin rights on Windows
         )
         enc = self.clf.hparams.label_encoder
         self.codes = [enc.decode_ndim(i).split(":")[0] for i in range(len(enc))]
@@ -102,6 +110,11 @@ def identify(work: Path, cfg: dict) -> list[dict[str, Any]]:
             if seg["layout"] != "precut":
                 by_call[seg["source_id"]][k] += v * weight
     corpus_langs = candidates(corpus, 0.02, 8, supported)
+    if not corpus_langs:
+        raise SystemExit(
+            "no configured language was heard in any segment; the languages are set under "
+            f"`languages` in config.yaml ({', '.join(sorted(supported))})"
+        )
     print("corpus languages:", corpus_langs, flush=True)
 
     rows = []

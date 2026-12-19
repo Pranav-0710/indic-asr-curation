@@ -446,3 +446,55 @@ def test_quick_run_takes_the_shortest_source_of_each_layout():
     ]
     assert [s["source_file"] for s in pick_sources(src, 3)] == ["d", "e", "c"]
     assert len(pick_sources(src, 10)) == 5
+
+
+def test_append_after_a_torn_line_keeps_the_file_valid(tmp_path):
+    from curate.common import append_jsonl, read_jsonl
+
+    path = tmp_path / "x.jsonl"
+    path.write_text('{"a": 1}\n{"b": "tor', encoding="utf-8")
+    append_jsonl(path, {"c": 3})
+    append_jsonl(path, {"d": 4})
+    assert read_jsonl(path) == [{"a": 1}, {"c": 3}, {"d": 4}]
+
+
+def test_review_csv_cells_never_run_as_formulas():
+    from curate.export import cell
+
+    assert cell("+91 98450") == "'+91 98450"
+    assert cell("=HYPERLINK(1)") == "'=HYPERLINK(1)"
+    assert cell("ನಮಸ್ಕಾರ") == "ನಮಸ್ಕಾರ"
+    assert cell(None) == ""
+
+
+def test_audit_pages_escape_script_breakouts():
+    import argparse
+
+    from curate.gold import safe_name, script_json
+
+    assert "<" not in script_json([{"t": "</script><script>alert(1)</script>"}])
+    assert safe_name("ta_accepted") == "ta_accepted"
+    with pytest.raises(argparse.ArgumentTypeError):
+        safe_name('ta"</script>')
+
+
+def test_ingest_skips_unreadable_files_and_rejects_a_wrong_folder(tmp_path):
+    import shutil as sh
+
+    import soundfile as sf
+
+    from curate.ingest import ingest
+
+    if not (sh.which("ffmpeg") and sh.which("ffprobe")):
+        pytest.skip("needs ffmpeg")
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "empty.wav").write_bytes(b"")
+    (src / "not_audio.mp3").write_text("hello", encoding="utf-8")
+    t = np.linspace(0, 2, 32000, endpoint=False)
+    sf.write(src / "ಕನ್ನಡ call.wav", (0.1 * np.sin(2 * np.pi * 220 * t)).astype("float32"), 16000)
+    cfg = load_config()
+    rows = ingest(src, tmp_path / "work", cfg)
+    assert [r["source_file"] for r in rows] == ["ಕನ್ನಡ call.wav"]
+    with pytest.raises(SystemExit):
+        ingest(tmp_path / "missing", tmp_path / "work", cfg)

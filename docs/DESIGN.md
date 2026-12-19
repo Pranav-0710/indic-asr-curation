@@ -54,7 +54,7 @@ Bengali (≈53) and Tamil (≈48), with English mixed in.
 
 A stage can be rerun alone, and the ASR stage resumes where it stopped, so an interrupted run
 never pays for audio twice. Every manifest row carries the source's SHA-256, the config hash and
-every model's version, so any label can be traced and reproduced.
+the model versions, pinned to commits, so any label can be traced and reproduced.
 
 ## 3. The seven questions
 

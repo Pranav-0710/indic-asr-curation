@@ -56,47 +56,72 @@ def ingest(src: Path, work: Path, cfg: dict) -> list[dict[str, Any]]:
     cache = work / "audio16k"
     cache.mkdir(parents=True, exist_ok=True)
     rows = []
-    files = sorted(p for p in src.rglob("*") if p.suffix.lower() in AUDIO_EXT)
+    if not src.is_dir():
+        raise SystemExit(f"--src {src} is not a folder")
+    files = sorted(
+        p
+        for p in src.rglob("*")
+        if p.suffix.lower() in AUDIO_EXT and p.is_file() and not p.name.startswith("._")
+    )
+    if not files:
+        raise SystemExit(f"no audio files ({', '.join(sorted(AUDIO_EXT))}) under {src}")
     seen: dict[str, str] = {}
+    skipped = 0
     for path in files:
-        sha = audio.sha256(path)
-        if sha in seen:  # byte-identical copy: same audio, would duplicate every segment
-            print(f"ingest {path.name}: duplicate of {seen[sha]}, skipped", flush=True)
+        try:
+            row = ingest_one(path, cache, rate, cfg, seen)
+        except audio.BadAudio as exc:
+            skipped += 1
+            print(f"ingest {path.name}: skipped, {exc}", flush=True)
             continue
-        seen[sha] = path.name
-        info = audio.probe(path)
-        x = audio.decode(path, rate=rate)  # keeps every channel
-        np.save(cache / f"{sha[:16]}.npy", x)
-        # Bandwidth at the file's own rate (first 120 s), mono: the 16 kHz copy would hide it.
-        native = audio.decode(path, channels=1)[: info.sample_rate * 120, 0]
-        edge = audio.effective_bandwidth_hz(native, info.sample_rate)
-        stereo = stereo_layout(x, rate) if x.shape[1] == 2 else None
-        layout = classify_layout(info, stereo, cfg)
-        q = [
-            audio.quality(x[:, c], rate, cfg["audio"]["digital_silence_dbfs"])
-            for c in range(x.shape[1])
-        ]
-        rows.append(
-            {
-                "source_id": sha[:16],
-                "source_sha256": sha,
-                "source_file": path.name,
-                "duration_s": round(info.duration_s, 3),
-                "file_sample_rate": info.sample_rate,
-                "file_channels": info.channels,
-                "file_bits": info.bits,
-                "codec": info.codec,
-                "effective_bandwidth_hz": round(edge),
-                "narrowband": edge < cfg["audio"]["narrowband_edge_hz"],
-                "layout": layout,
-                "stereo": {k: round(v, 3) for k, v in stereo.items()} if stereo else None,
-                "channel_quality": [{k: round(v, 4) for k, v in vars(cq).items()} for cq in q],
-            }
-        )
-        print(
-            f"ingest {path.name}: {layout}, {info.duration_s / 60:.1f} min, "
-            f"{info.sample_rate} Hz x{info.channels}, real band {edge:.0f} Hz",
-            flush=True,
-        )
+        if row is not None:
+            rows.append(row)
+    if not rows:
+        raise SystemExit(f"none of the {len(files)} files under {src} could be read as audio")
+    if skipped:
+        print(f"ingest: {skipped} unreadable file(s) skipped", flush=True)
     write_jsonl(work / "sources.jsonl", rows)
     return rows
+
+
+def ingest_one(
+    path: Path, cache: Path, rate: int, cfg: dict, seen: dict[str, str]
+) -> dict[str, Any] | None:
+    sha = audio.sha256(path)
+    if sha in seen:  # byte-identical copy: same audio, would duplicate every segment
+        print(f"ingest {path.name}: duplicate of {seen[sha]}, skipped", flush=True)
+        return None
+    seen[sha] = path.name
+    info = audio.probe(path)
+    x = audio.decode(path, rate=rate)  # keeps every channel
+    np.save(cache / f"{sha[:16]}.npy", x)
+    # Bandwidth at the file's own rate (first 120 s), mono: the 16 kHz copy would hide it.
+    native = audio.decode(path, channels=1, max_s=120)[:, 0]
+    edge = audio.effective_bandwidth_hz(native, info.sample_rate)
+    stereo = stereo_layout(x, rate) if x.shape[1] == 2 else None
+    layout = classify_layout(info, stereo, cfg)
+    q = [
+        audio.quality(x[:, c], rate, cfg["audio"]["digital_silence_dbfs"])
+        for c in range(x.shape[1])
+    ]
+    row = {
+        "source_id": sha[:16],
+        "source_sha256": sha,
+        "source_file": path.name,
+        "duration_s": round(info.duration_s, 3),
+        "file_sample_rate": info.sample_rate,
+        "file_channels": info.channels,
+        "file_bits": info.bits,
+        "codec": info.codec,
+        "effective_bandwidth_hz": round(edge),
+        "narrowband": edge < cfg["audio"]["narrowband_edge_hz"],
+        "layout": layout,
+        "stereo": {k: round(v, 3) for k, v in stereo.items()} if stereo else None,
+        "channel_quality": [{k: round(v, 4) for k, v in vars(cq).items()} for cq in q],
+    }
+    print(
+        f"ingest {path.name}: {layout}, {info.duration_s / 60:.1f} min, "
+        f"{info.sample_rate} Hz x{info.channels}, real band {edge:.0f} Hz",
+        flush=True,
+    )
+    return row

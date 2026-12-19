@@ -16,6 +16,10 @@ from pathlib import Path
 import numpy as np
 
 
+class BadAudio(ValueError):
+    """A file ffmpeg cannot read as audio; ingest skips it with this message."""
+
+
 @dataclass(frozen=True)
 class Probe:
     codec: str
@@ -26,7 +30,7 @@ class Probe:
 
 
 def probe(path: Path) -> Probe:
-    out = subprocess.run(
+    proc = subprocess.run(
         [
             "ffprobe",
             "-v",
@@ -38,31 +42,47 @@ def probe(path: Path) -> Probe:
             str(path),
         ],
         capture_output=True,
-        text=True,
-        check=True,
-    ).stdout
-    data = json.loads(out)
-    stream = next(s for s in data["streams"] if s.get("codec_type") == "audio")
+    )
+    if proc.returncode != 0:
+        first = proc.stderr.decode("utf-8", "replace").strip().splitlines()[:1]
+        raise BadAudio(first[0] if first else "ffprobe cannot read it")
+    data = json.loads(proc.stdout.decode("utf-8", "replace"))
+    stream = next((s for s in data.get("streams", []) if s.get("codec_type") == "audio"), None)
+    if stream is None:
+        raise BadAudio("no audio stream")
+    duration = float(data.get("format", {}).get("duration") or 0)
+    if duration <= 0:
+        raise BadAudio("zero length")
     bits = int(stream.get("bits_per_sample") or stream.get("bits_per_raw_sample") or 0)
     return Probe(
         codec=stream["codec_name"],
         sample_rate=int(stream["sample_rate"]),
         channels=int(stream["channels"]),
         bits=bits,
-        duration_s=float(data["format"]["duration"]),
+        duration_s=duration,
     )
 
 
-def decode(path: Path, rate: int | None = None, channels: int | None = None) -> np.ndarray:
+def decode(
+    path: Path, rate: int | None = None, channels: int | None = None, max_s: float | None = None
+) -> np.ndarray:
     """Samples as float32, shape (frames, channels); resampled to `rate` if given."""
     info = probe(path)
     ch = channels or info.channels
     cmd = ["ffmpeg", "-v", "error", "-i", str(path), "-ac", str(ch)]
+    if max_s:
+        cmd += ["-t", str(max_s)]
     if rate:
         cmd += ["-ar", str(rate)]
     cmd += ["-f", "f32le", "-acodec", "pcm_f32le", "-"]
-    raw = subprocess.run(cmd, capture_output=True, check=True).stdout
-    return np.frombuffer(raw, "<f4").reshape(-1, ch).copy()
+    proc = subprocess.run(cmd, capture_output=True)
+    if proc.returncode != 0:
+        first = proc.stderr.decode("utf-8", "replace").strip().splitlines()[:1]
+        raise BadAudio(first[0] if first else "ffmpeg cannot decode it")
+    x = np.frombuffer(bytearray(proc.stdout), "<f4").reshape(-1, ch)
+    if len(x) == 0:
+        raise BadAudio("no samples")
+    return x
 
 
 def sha256(path: Path, chunk: int = 1 << 20) -> str:

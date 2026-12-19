@@ -168,6 +168,11 @@ def turns_per_min(speaker: np.ndarray, speech: np.ndarray) -> float:
     return float((lab[1:] != lab[:-1]).sum()) / (len(lab) * FRAME_S / 60)
 
 
+# Pinned commits: the same labels on any machine, and no silently changed model files.
+PIPELINE_REVISION = "84fd25912480287da0247647c3d2b4853cb3ee5d"
+SPEAKER_REVISION = "0f99f2d0ebe89ac095bcc5903c4dd8f72b367286"
+
+
 class Diarizer:
     """Who spoke when, in a mono mix of several speakers.
 
@@ -191,16 +196,25 @@ class Diarizer:
         import torch
         from pyannote.audio import Pipeline
         from speechbrain.inference.speaker import EncoderClassifier
+        from speechbrain.utils.fetching import LocalStrategy
 
+        token = os.environ.get("HF_TOKEN", "").strip()
+        if not token or token == "...":
+            raise SystemExit(
+                "HF_TOKEN is not set: copy .env.example to .env, add a Hugging Face token and "
+                "accept the model terms listed there (`python -m curate doctor` checks it)"
+            )
         self.pipeline = Pipeline.from_pretrained(
-            "pyannote/speaker-diarization-3.1", use_auth_token=os.environ["HF_TOKEN"]
+            f"pyannote/speaker-diarization-3.1@{PIPELINE_REVISION}", use_auth_token=token
         )
         self.pipeline.to(torch.device("cpu"))
         if step_s:
             self.pipeline._segmentation.step = step_s
         self.encoder = EncoderClassifier.from_hparams(
             source="speechbrain/spkrec-ecapa-voxceleb",
+            revision=SPEAKER_REVISION,
             savedir=str(savedir or Path("models/spk")),
+            local_strategy=LocalStrategy.COPY,  # symlinks need admin rights on Windows
             run_opts={"device": "cpu"},
         )
 
@@ -432,11 +446,9 @@ def segment_source(
                 "start_s": round(start_s, 2),
                 "end_s": round(end_s, 2),
                 "duration_s": round(end_s - start_s, 2),
-                "speech_ratio": round(float(speech[span].mean()), 3)
-                if cut.end > cut.start
-                else 0.0,
+                "speech_ratio": round(float(speech[span].mean()), 3) if len(speech[span]) else 0.0,
                 "overlap_ratio": round(float(overlap[span].mean()), 3)
-                if layout == "mono_mix"
+                if layout == "mono_mix" and len(overlap[span])
                 else 0.0,
                 "crosstalk_ratio": round(float(crosstalk[span].mean()), 3)
                 if layout == "dual_channel"

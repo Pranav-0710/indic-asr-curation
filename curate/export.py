@@ -30,8 +30,11 @@ from .report import write_report
 from .segment import tracks_key, turns_per_min
 
 VAD_MODEL = f"silero-vad {version('silero-vad')}"
-DIAR_MODEL = "pyannote/segmentation-3.0 (overlap) + speechbrain/spkrec-ecapa-voxceleb (speakers)"
-LID_MODEL = "speechbrain/lang-id-voxlingua107-ecapa"
+DIAR_MODEL = (
+    "pyannote/speaker-diarization-3.1@84fd25912480 (segmentation-3.0, overlap) + "
+    "speechbrain/spkrec-ecapa-voxceleb@0f99f2d0ebe8 (speakers)"
+)
+LID_MODEL = "speechbrain/lang-id-voxlingua107-ecapa@0253049ae131"
 PRIMARY_ASR = "gnani prisma v2.5 (REST /stt/v3)"
 
 
@@ -273,7 +276,19 @@ def dataset_card(stats: dict[str, Any], cfg: dict) -> str:
     return "\n".join(lines) + "\n"
 
 
+def cell(text: str | None) -> str:
+    """A spreadsheet cell that Excel shows as text: a transcript like "+91 98..." or "=..." must
+    not run as a formula when a reviewer opens review_queue.csv."""
+    text = text or ""
+    return "'" + text if text[:1] in ("=", "+", "-", "@", "\t", "\r") else text
+
+
 def export(work: Path, out: Path, cfg: dict) -> None:
+    # export replaces <out>/audio, so refuse a folder that holds someone else's "audio".
+    if (out / "audio").exists() and not (out / "manifest.jsonl").exists():
+        raise SystemExit(
+            f"{out} has an audio/ folder this pipeline did not write; pick another --out"
+        )
     rows = build_rows(work, cfg)
     splits = assign_splits(rows, cfg["split"]["dev_share"], cfg["split"]["test_share"])
     for r in rows:
@@ -320,8 +335,8 @@ def export(work: Path, out: Path, cfg: dict) -> None:
                     r["duration_s"],
                     " ".join(r["reasons"]),
                     r["asr_cer"],
-                    r["transcript"],
-                    r["checker_transcript"],
+                    cell(r["transcript"]),
+                    cell(r["checker_transcript"]),
                     "",
                     "",
                 ]

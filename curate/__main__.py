@@ -56,10 +56,16 @@ def main() -> None:
         return
     cfg = load_config(args.config)
     wanted = STAGES if args.stage == "all" else [args.stage]
+    failures = 0
     for stage in wanted:
         started = time.perf_counter()
-        run_stage(stage, args, cfg)
+        failures += run_stage(stage, args, cfg) or 0
         print(f"[{stage}] done in {time.perf_counter() - started:.0f} s", flush=True)
+    if failures:
+        raise SystemExit(
+            f"{failures} Prisma request(s) failed and those segments went to review; "
+            "rerun `python -m curate asr` and then `validate` and `export` to retry them"
+        )
 
 
 def pick_sources(sources: list[dict], n: int) -> list[dict]:
@@ -77,7 +83,8 @@ def pick_sources(sources: list[dict], n: int) -> list[dict]:
     return picked
 
 
-def run_stage(stage: str, args: argparse.Namespace, cfg: dict) -> None:
+def run_stage(stage: str, args: argparse.Namespace, cfg: dict) -> int:
+    """Run one stage; returns the number of failed API requests (0 for most stages)."""
     work = args.work
     if stage == "ingest":
         from .ingest import ingest
@@ -98,11 +105,11 @@ def run_stage(stage: str, args: argparse.Namespace, cfg: dict) -> None:
         from .asr import run_checker, run_prisma, transcribe_all
 
         if args.engine == "prisma":
-            run_prisma(work, cfg, args.lang)
-        elif args.engine == "checker":
+            return run_prisma(work, cfg, args.lang)
+        if args.engine == "checker":
             run_checker(work, cfg, args.lang)
-        else:
-            transcribe_all(work, cfg)
+            return 0
+        return transcribe_all(work, cfg)
     elif stage == "validate":
         from .validate import validate_all
 
@@ -111,6 +118,7 @@ def run_stage(stage: str, args: argparse.Namespace, cfg: dict) -> None:
         from .export import export
 
         export(work, args.out, cfg)
+    return 0
 
 
 if __name__ == "__main__":

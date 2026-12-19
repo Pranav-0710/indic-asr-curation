@@ -60,10 +60,22 @@ def payload(path: Path, as_flac: bool) -> tuple[str, bytes, str]:
     return path.with_suffix(".flac").name, buf.getvalue(), "audio/flac"
 
 
+class PrismaAuthError(RuntimeError):
+    """The API refused the key itself: every further request would fail the same way."""
+
+
+def prisma_key() -> str:
+    key = os.environ.get("GNANI_API_KEY", "").strip()
+    if not key or key == "...":
+        raise SystemExit("GNANI_API_KEY is not set: copy .env.example to .env and add the key")
+    return key
+
+
 def prisma_transcribe(path: Path, lang: str, limiter: RateLimiter, retries: int = 5) -> str:
     import requests
 
-    key = os.environ["GNANI_API_KEY"]
+    key = prisma_key()
+    last = "no attempt"
     blocked = False
     for attempt in range(retries):
         limiter.wait()
@@ -75,25 +87,40 @@ def prisma_transcribe(path: Path, lang: str, limiter: RateLimiter, retries: int 
                 data={"language_code": lang},
                 timeout=60,
             )
-        except requests.RequestException:  # timeout, reset: transient, retry with backoff
+        except requests.RequestException as exc:  # timeout, reset: transient, retry with backoff
+            last = type(exc).__name__
             time.sleep(2**attempt)
             continue
+        last = f"HTTP {resp.status_code}"
         if resp.status_code == 200:
             # An empty transcript is a valid answer (Prisma heard no words); validation decides.
-            return (resp.json().get("transcript") or "").strip()
+            # A 200 without the field is not an answer, so it is retried, never cached as silence.
+            try:
+                body = resp.json()
+            except ValueError:
+                body = {}
+            if isinstance(body, dict) and "transcript" in body:
+                return (body["transcript"] or "").strip()
+            last = "HTTP 200 without a transcript"
+            time.sleep(2**attempt)
+            continue
         if resp.status_code == 403 and "html" in resp.headers.get("content-type", ""):
             # The API's web firewall blocks a few WAV uploads by their raw bytes (measured: 3 of
             # 2,858). The same audio as lossless FLAC has different bytes and passes.
             blocked = True
             continue
+        if resp.status_code in (401, 403):
+            raise PrismaAuthError(f"Prisma refused the API key (HTTP {resp.status_code})")
         if resp.status_code in (429, 500, 502, 503, 504):
-            time.sleep(2**attempt)
+            wait = resp.headers.get("retry-after", "")
+            time.sleep(min(float(wait), 60) if wait.replace(".", "", 1).isdigit() else 2**attempt)
             continue
         raise RuntimeError(f"Prisma HTTP {resp.status_code}")
-    raise RuntimeError("Prisma: retries exhausted")
+    raise RuntimeError(f"Prisma: retries exhausted (last: {last})")
 
 
-def run_prisma(work: Path, cfg: dict, only: str | None = None) -> None:
+def run_prisma(work: Path, cfg: dict, only: str | None = None) -> int:
+    """Transcribe every pending segment with Prisma; returns the number of failed requests."""
     segments = {s["segment_id"]: s for s in read_jsonl(work / "segments.jsonl")}
     lid = read_jsonl(work / "lid.jsonl")
     out = work / "asr_prisma.jsonl"
@@ -113,6 +140,10 @@ def run_prisma(work: Path, cfg: dict, only: str | None = None) -> None:
             (row["segment_id"], code) for code in wanted if (row["segment_id"], code) not in done
         ]
     print(f"prisma: {len(jobs)} requests to make ({len(done)} already done)", flush=True)
+    if not jobs:
+        return 0
+    prisma_key()
+    refused = threading.Event()
     limiter = RateLimiter(1.05)
     lock = threading.Lock()
     failures = 0
@@ -120,11 +151,16 @@ def run_prisma(work: Path, cfg: dict, only: str | None = None) -> None:
     def one(job: tuple[str, str]) -> None:
         nonlocal failures
         sid, code = job
+        if refused.is_set():
+            return
         try:
             text = prisma_transcribe(
                 work / "segments" / f"{sid}.wav", langs[code]["prisma"], limiter
             )
             row = {"segment_id": sid, "lang": code, "text": text}
+        except PrismaAuthError:
+            refused.set()
+            return
         except Exception as exc:  # recorded, retried on the next run
             with lock:
                 failures += 1
@@ -137,7 +173,13 @@ def run_prisma(work: Path, cfg: dict, only: str | None = None) -> None:
         for i, _ in enumerate(pool.map(one, jobs)):
             if i % 100 == 0:
                 print(f"prisma {i}/{len(jobs)}", flush=True)
+    if refused.is_set():
+        raise SystemExit(
+            "Prisma refused the API key: check GNANI_API_KEY in .env (nothing was transcribed "
+            "after the refusal; rerun `python -m curate asr` once it is fixed)"
+        )
     print(f"prisma: finished, {failures} failures (rerun to retry them)", flush=True)
+    return failures
 
 
 class Checker:
@@ -157,7 +199,7 @@ class Checker:
         import torch
         from huggingface_hub import snapshot_download
 
-        torch.set_num_threads(8)
+        torch.set_num_threads(min(8, os.cpu_count() or 1))
         root = (
             Path(
                 snapshot_download(
@@ -172,7 +214,7 @@ class Checker:
         self.revision = CHECKER_REVISION[:12]
         self.blank = 256
         opts = ort.SessionOptions()
-        opts.intra_op_num_threads = 8
+        opts.intra_op_num_threads = min(8, os.cpu_count() or 1)
         self.pre = torch.jit.load(str(root / "preprocessor.ts"), map_location="cpu")
         self.encoder = ort.InferenceSession(
             str(root / "encoder.onnx"), opts, providers=["CPUExecutionProvider"]
@@ -224,6 +266,9 @@ def run_checker(work: Path, cfg: dict, only: str | None = None) -> None:
         if row["lid_conf"] < cfg["lid"]["accept_conf"] and row["lid_runner_up"]:
             wanted.append(row["lid_runner_up"])
         jobs += [(row["segment_id"], c) for c in wanted if (row["segment_id"], c) not in done]
+    if not jobs:
+        print("checker: nothing to transcribe", flush=True)
+        return
     checker = Checker()
     unknown = sorted({c for _, c in jobs if c not in checker.masks})
     jobs = [(sid, c) for sid, c in jobs if c in checker.masks]
@@ -249,9 +294,10 @@ def run_checker(work: Path, cfg: dict, only: str | None = None) -> None:
             print(f"checker {i}/{len(jobs)} (RTF {rtf:.3f})", flush=True)
 
 
-def transcribe_all(work: Path, cfg: dict) -> None:
-    run_prisma(work, cfg)
+def transcribe_all(work: Path, cfg: dict) -> int:
+    failures = run_prisma(work, cfg)
     run_checker(work, cfg)
+    return failures
 
 
 def latest(rows: list[dict[str, Any]]) -> dict[tuple[str, str], dict[str, Any]]:

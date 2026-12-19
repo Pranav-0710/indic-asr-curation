@@ -161,7 +161,8 @@ function render() {
   body.replaceChildren();
   for (const r of list.slice(page * PER, (page + 1) * PER)) {
     const tr = body.insertRow();
-    const play = el("button", "", "Play");
+    const play = el("button", "", r.audio ? "Play" : "No audio");
+    play.disabled = !r.audio;
     play.addEventListener("click", () => {
       if (player) player.pause();
       player = new Audio(r.audio);
@@ -214,7 +215,12 @@ def write_report(out: Path) -> Path:
 def serve(out: Path, port: int = 8765) -> None:
     path = write_report(out)
     handler = partial(SimpleHTTPRequestHandler, directory=str(out.resolve()))
-    server = ThreadingHTTPServer(("127.0.0.1", port), handler)
+    try:
+        server = ThreadingHTTPServer(("127.0.0.1", port), handler)
+    except OSError:
+        raise SystemExit(
+            f"port {port} is busy: close the other page server, or open {path}"
+        ) from None
     url = f"http://127.0.0.1:{port}/{path.name}"
     print(f"Serving {out} at {url} (only this computer can open it). Ctrl+C to stop.")
     webbrowser.open(url)
