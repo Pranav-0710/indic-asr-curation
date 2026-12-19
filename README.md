@@ -17,7 +17,7 @@ thousands of hours are in **[docs/DESIGN.md](docs/DESIGN.md)** ([PDF](docs/DESIG
 | Review queue | 1.19 h, ranked so a reviewer's first hour recovers the most audio |
 | Rejected | 0.12 h |
 | Planted failures caught | 100 % of swapped, looped, wrong-language and over-silence transcripts; 99–100 % of 30 % truncations ([§4.3](docs/DESIGN.md)) |
-| Human audits | blind A/B labelling pages; one overturned an earlier audit ([§4.2](docs/DESIGN.md)) |
+| Human audits | three blind Tamil audits: accepted transcripts fully right in 26 of 30 (87 %, 95 % lower bound 70 %); one audit overturned an earlier one ([§4.2](docs/DESIGN.md)) |
 | Cost | Prisma ₹20 per audio hour (≈ ₹106 for this run); everything else runs locally on CPU |
 
 Quick start, after the setup below: `uv sync`, then `uv run python -m curate all --src path/to/audio`.

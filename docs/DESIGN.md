@@ -15,7 +15,8 @@ Code: https://github.com/Pranav-0710/indic-asr-curation · runs end to end on th
 - **A human audit that overturned my own first audit.** My first Tamil audit, which showed
   Prisma's text, said the threshold could loosen. A blind A/B audit found Prisma's transcript
   the better one in only 14 of 30 of those segments. Tamil stays strict, and only A/B audits
-  may loosen a threshold now (§4.2).
+  may loosen a threshold now. A third blind audit, of the accepted band, measured what ships:
+  Prisma's Tamil transcript fully right in 26 of 30 (87 %, 95 % lower bound 70 %) (§4.2).
 - **The weakest part:** speaker separation. A fix for channel drift raised the mono calls
   separated from 5 to 11 of 14. In the other 3, I heard two voices that no model here could
   tell apart, and their segments are flagged `speakers_resolved: false` (§3.1, §6).
@@ -292,20 +293,16 @@ Percentages are of each language's hours. What the numbers say:
 - **Two 1-second clips were accepted as Telugu** ("okay madam" and similar). Their language is
   genuinely ambiguous; a clip has no call to supply a prior.
 
-Every language has train, dev and test audio, split by call or stand-alone clip and balanced
-per language. But with 3–4 calls per language a single call is larger than a 10 % share, so
-each language's test set is only 1–4 minutes, made almost entirely of stand-alone clips. I
-checked that no clip is cut from one of the calls: the best audio match of any clip against
-any call has a normalised cross-correlation of 0.44, far from a copy. On a corpus of thousands
-of calls the same rule gives proportional, conversational test sets. On this sample, the
-test set measures clips, not calls.
+Every language has train, dev and test audio, split by call or stand-alone clip, per
+language. With 3–4 calls per language, each test set is only 1–4 minutes, almost all
+stand-alone clips, so on this sample the test set measures clips, not calls. No clip is cut
+from a call (best cross-correlation of any clip against any call: 0.44).
 
-### 4.2 Two human audits (Tamil), and why the second overturned the first
+### 4.2 Three human audits (Tamil), and why the second overturned the first
 
 **Audit 1: one transcript shown.** I labelled 58 Tamil segments, 12 from each agreement band
 (the top band had only 10 in the whole set). The page played the audio and showed Prisma's
-transcript, never the CER or the decision. Each segment got one verdict: correct, minor slip,
-wrong, wrong language, or no speech. About 20 minutes for 4 minutes of audio.
+transcript, never the CER or the decision, and took one verdict per segment.
 
 | CER between the two systems | Audited | Correct | Minor slip | Wrong | Checker's mean confidence |
 |---|---:|---:|---:|---:|---:|
@@ -320,20 +317,27 @@ The only defects, 3 transcripts with missing words, were in the always-rejected 
 was one rater, an in-sample threshold, and one transcript on screen while listening, so before
 acting on it I ran a test designed to fail it.
 
-**Audit 2: blind A/B, fresh segments.** 30 new Tamil segments (none from audit 1) from exactly
-the band the loosening would have accepted, CER 0.15–0.50. Each showed both transcripts as A
-and B. The order was random, Prisma was A in 15 of the 30, and the page did not say which
-system was which (`curate.gold pairs`; the key stays off the page).
+**Audits 2 and 3: blind A/B, fresh segments.** Each audit took 30 new Tamil segments, none
+from an earlier audit, and showed both transcripts as A and B in random order, never saying
+which system wrote which (`curate.gold pairs`; the key stays off the page). Audit 2 sampled the
+band audit 1 would have loosened; audit 3 sampled what is accepted.
 
-| | Prisma's transcript right | Checker's right | Both | Neither |
-|---|---:|---:|---:|---:|
-| 30 segments, CER 0.15–0.50 | **14** | **16** | 0 | 0 |
+| Blind A/B audit | Both right | Only Prisma right | Only checker right | Neither | Shipped text right (95 % interval) |
+|---|---:|---:|---:|---:|---:|
+| 2: CER 0.15–0.50 | 0 | 14 | 16 | 0 | 47 % (30–64 %) |
+| 3: CER 0–0.15, accepted | 25 | 1 | 4 | 0 | **87 % (70–95 %)** |
 
-Prisma's text was the better one in 47 % of these segments (95 % interval 30–64 %), nowhere
-near the 95 % needed to accept them unread. Tamil stays at 0.15, and all 30 go to review,
-where the reviewer sees both transcripts. (I never chose "both" or "neither", so read it as
-"which is better"; either way it refutes audit 1.) Shown one fluent transcript, a listener
-hears it as right. The config now takes a per-language threshold only from an A/B audit.
+Audit 2 refutes audit 1: Prisma's text was the better one in under half of that band, far from
+the 95 % needed to accept it unread. Shown one fluent transcript, a listener hears it as right.
+Tamil stays at 0.15, those segments go to review with both transcripts shown, and the config
+now takes a per-language threshold only from an A/B audit.
+
+Audit 3 is the first human-verified precision of accepted data: 87 %. All 4 errors sit between
+CER 0.04 and 0.10, each time with the checker's text the right one; the 15 segments below 0.04
+(9 with identical text) had none. That points to a stricter Tamil threshold near 0.04, keeping
+39 % of accepted Tamil hours. I have not applied it: choosing a threshold from the same 30
+segments that suggested it is audit 1's in-sample mistake. The next step is a fresh audit at
+that threshold.
 
 ### 4.3 Planted failures: how often each check catches a known error
 
@@ -432,11 +436,10 @@ Prisma cost, including a rerun of 399 re-segmented turns: 5.28 h × ₹20/h ≈ 
   Telugu-script case showed. "Accepted" means machine-agreed and audio-checked, not
   human-verified. Its error rate is known only where a human audited it, and a wrong
   transcript that both systems share passes almost always (§4.3).
-- **The accepted set's precision is not human-verified.** Every language runs on the strict
-  0.15. The only human labels for that band come from audit 1, which audit 2 showed to be
-  primed. The planted failures bound what the checks miss, but a blind audit of accepted
-  segments, per language and with native speakers, is the first thing to add. I can judge
-  only Tamil.
+- **Accepted precision is measured for Tamil only, and is 87 %** (lower bound 70 %, §4.2):
+  about one accepted Tamil segment in eight has a wrong word or more. Other languages are
+  bounded only by the planted failures. A blind audit of accepted segments per language, with
+  native speakers, is the first thing to add; I can judge only Tamil.
 - **Speaker separation fails on 3 of 14 mono calls,** with 0.90 h of accepted audio. I heard two
   voices in two of them; no model here separates them. Their segments may hold both voices
   and are flagged `speakers_resolved: false`. The 6 calls fixed by drift removal were checked
@@ -460,4 +463,4 @@ Prisma cost, including a rerun of 399 re-segmented turns: 5.28 h × ₹20/h ≈ 
 ---
 *Tools: the pipeline, tests and this document were written with an AI coding assistant under
 my direction, and checked by AI-run code reviews and a fact-check against the data. I made the
-design decisions, did both Tamil audits myself, and checked the results.*
+design decisions, did all three Tamil audits myself, and checked the results.*
