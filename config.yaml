@@ -44,8 +44,11 @@ asr:
 validate:
   # Agreement between the two independent transcripts (character error rate, normalised text).
   accept_cer: 0.15            # default for a language until a human audit says otherwise
-  accept_cer_by_lang:         # set from a blind human audit (python -m curate.gold calibrate)
-    ta: 0.50                  # blind audit: 48/48 correct up to CER 0.50; nothing audited above
+  # Per-language overrides, only from a blind audit that shows both transcripts in random order
+  # (python -m curate.gold pairs / score-pairs). Tamil: a single-transcript audit suggested 0.50
+  # (48/48 correct), but the A/B audit of the 0.15-0.50 band found Prisma right in 14/30, so
+  # Tamil stays on the default.
+  accept_cer_by_lang: {}
   reject_cer: 0.60            # beyond this the two systems heard different things
   min_speech_ratio: 0.35
   max_clipped_share: 0.005
