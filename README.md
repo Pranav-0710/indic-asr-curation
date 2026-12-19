@@ -20,27 +20,37 @@ thousands of hours are in **[docs/DESIGN.md](docs/DESIGN.md)** ([PDF](docs/DESIG
 | Human audits | four Tamil audits, three of them blind A/B: they moved Tamil to a stricter threshold, where a fresh audit found 30 of 30 accepted transcripts right (95 % lower bound 89 %) ([§4.2](docs/DESIGN.md)) |
 | Cost | Prisma ₹20 per audio hour (≈ ₹106 for this run); everything else runs locally on CPU |
 
-Quick start, after the setup below: `uv sync`, then `uv run python -m curate all --src path/to/audio`.
-The results land in `out/`; `out/DATASET_CARD.md` summarises them.
+## Try it in five steps
+
+You need [uv](https://docs.astral.sh/uv/getting-started/installation/) and ffmpeg
+(Windows: `winget install astral-sh.uv Gyan.FFmpeg`; macOS: `brew install uv ffmpeg`;
+Linux: see the uv page, and `sudo apt install ffmpeg`). uv installs the right Python by itself.
 
 ```
- sources ─► ingest ─► segment ─► lid ─► asr ─────────► validate ─► export
-            hash,     VAD +      call-    Prisma  (primary)  hard fail → reject     audio/<lang>/*.wav
-            probe,    diarize    level    IndicConformer     soft doubt → review    manifest.jsonl
-            real      / channel  prior    (independent       all clean → accept     train/dev/test
-            bandwidth split,               checker, CTC                              review_queue.csv
-                      1–20 s cuts          confidence)                               DATASET_CARD.md
+git clone https://github.com/Pranav-0710/indic-asr-curation && cd indic-asr-curation
+cp .env.example .env                     # then paste a Hugging Face token and a Prisma key
+uv sync                                  # installs everything (first time: a few minutes)
+uv run python -m curate doctor           # checks the setup and says how to fix anything missing
+uv run python -m curate all --src path/to/combined_audio --limit 3
 ```
+
+`--limit 3` runs three files end to end in about ten minutes; drop it to process the whole
+folder (about four hours on a laptop CPU). Then browse and listen to the result:
+
+```
+uv run python -m curate report --serve   # opens the results page in the browser
+```
+
+Everything lands in `out/`: `manifest.jsonl` (one row per segment, including rejects),
+`audio/<lang>/*.wav`, `train/dev/test.jsonl`, `review_queue.csv`, `DATASET_CARD.md` and
+`report.html`. Reruns resume where they stopped and never pay Prisma twice for the same audio.
+
+![The six pipeline stages](docs/pipeline.svg)
 
 ## Run
 
-Needs Python 3.11, [uv](https://docs.astral.sh/uv/), ffmpeg on `PATH`, and a `.env` with:
-
-```
-HF_TOKEN=...        # Hugging Face; accept the terms of pyannote/speaker-diarization-3.1,
-                    # pyannote/segmentation-3.0 and ai4bharat/indic-conformer-600m-multilingual
-GNANI_API_KEY=...   # Gnani Prisma speech-to-text
-```
+Stage by stage, with a `.env` filled in from [`.env.example`](.env.example) (a Hugging Face
+token whose account accepted the terms of the three gated models listed there, and a Prisma key):
 
 ```
 uv sync
@@ -89,6 +99,8 @@ Tests: `uv run pytest` (decision logic, no audio or models needed). Lint: `uv ru
 | `curate/export.py` | dataset files, call-level splits, dataset card |
 | `curate/gold.py` | gold-set sampling, blind labelling pages (single and A/B), threshold calibration |
 | `curate/faults.py` | planted failures: recall of each check, without a human or an API |
+| `curate/doctor.py` | setup check with a fix for each problem |
+| `curate/report.py` | the results page: filter, compare transcripts, listen |
 | `config.yaml` | every threshold, hashed into each manifest row |
 
 No audio, transcript or speaker data is committed: `data/`, `work/` and `out/` are git-ignored.

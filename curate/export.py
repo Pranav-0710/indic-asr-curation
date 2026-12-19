@@ -8,6 +8,7 @@ out/
                                   speaker or conversation, appears in two splits
   review_queue.csv                review segments, per language, highest priority first
   stats.json, DATASET_CARD.md     what is in it, by language, decision and reason
+  report.html                    browse, filter and listen to every segment
 """
 
 from __future__ import annotations
@@ -25,6 +26,7 @@ import numpy as np
 
 from .asr import CHECKER, CHECKER_REVISION
 from .common import read_jsonl, write_jsonl
+from .report import write_report
 from .segment import tracks_key, turns_per_min
 
 VAD_MODEL = f"silero-vad {version('silero-vad')}"
@@ -329,6 +331,7 @@ def export(work: Path, out: Path, cfg: dict) -> None:
         json.dumps(stats, ensure_ascii=False, indent=2), encoding="utf-8"
     )
     (out / "DATASET_CARD.md").write_text(dataset_card(stats, cfg), encoding="utf-8")
+    write_report(out)
     by_dec: dict[str, int] = defaultdict(int)
     for r in rows:
         by_dec[r["decision"]] += 1

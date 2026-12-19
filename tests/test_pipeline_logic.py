@@ -1,5 +1,7 @@
 """The decision logic, tested without audio or models."""
 
+import json
+
 import numpy as np
 import pytest
 
@@ -405,3 +407,42 @@ def test_pair_audit_samples_what_a_looser_threshold_would_add():
     ok = {"language": "ta", "asr_cer": 0.0, "decision": "accept", "reasons": []}
     assert pair_candidate(ok, "ta", 0.0, 0.04)
     assert not pair_candidate(ok, "kn", 0.0, 0.04)
+
+
+def test_report_page_cannot_be_broken_by_transcript_text(tmp_path):
+    from curate.report import write_report
+
+    row = {
+        "segment_id": "x",
+        "audio": "audio/ta/x.wav",
+        "decision": "accept",
+        "reasons": [],
+        "language_name": "Tamil",
+        "transcript": "</script><script>alert(1)</script>",
+        "checker_transcript": "<!-- \u2028",
+        "asr_cer": 0.0,
+        "duration_s": 1.0,
+        "source_file": "a.wav",
+        "start_s": 0.0,
+        "review_priority": 0.0,
+        "speakers_resolved": True,
+    }
+    (tmp_path / "manifest.jsonl").write_text(json.dumps(row) + "\n", encoding="utf-8")
+    page = write_report(tmp_path).read_text(encoding="utf-8")
+    data = page.split('id="data">')[1].split("</script>")[0]
+    assert "<" not in data
+    assert json.loads(data)[0]["transcript"] == row["transcript"]
+
+
+def test_quick_run_takes_the_shortest_source_of_each_layout():
+    from curate.__main__ import pick_sources
+
+    src = [
+        {"source_file": "a", "layout": "mono_mix", "duration_s": 1800},
+        {"source_file": "b", "layout": "precut", "duration_s": 5},
+        {"source_file": "c", "layout": "precut", "duration_s": 3},
+        {"source_file": "d", "layout": "dual_channel", "duration_s": 300},
+        {"source_file": "e", "layout": "mono_mix", "duration_s": 350},
+    ]
+    assert [s["source_file"] for s in pick_sources(src, 3)] == ["d", "e", "c"]
+    assert len(pick_sources(src, 10)) == 5
