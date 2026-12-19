@@ -1,5 +1,6 @@
 """Command line: run the pipeline, one stage or all, resumably.
 
+    uv run python -m curate start                              # guided first run
     uv run python -m curate doctor                             # check this machine first
     uv run python -m curate all --src <audio folder> --work work --out out
     uv run python -m curate segment --work work                # one stage
@@ -23,8 +24,8 @@ STAGES = ["ingest", "segment", "lid", "asr", "validate", "export"]
 
 def main() -> None:
     parser = argparse.ArgumentParser(prog="curate", description=__doc__.splitlines()[0])
-    parser.add_argument("stage", choices=["doctor", *STAGES, "all", "report"])
-    parser.add_argument("--src", type=Path, help="folder of source audio (ingest)")
+    parser.add_argument("stage", choices=["start", "doctor", *STAGES, "all", "report"])
+    parser.add_argument("--src", type=Path, help="folder or .zip of source audio (ingest)")
     parser.add_argument("--work", type=Path, default=Path("work"))
     parser.add_argument("--out", type=Path, default=Path("out"))
     parser.add_argument("--config", type=Path)
@@ -40,6 +41,11 @@ def main() -> None:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
     load_env()
+    if args.stage == "start":
+        from .start import run as start
+
+        start(args.work, args.out)
+        return
     if args.stage == "doctor":
         from .doctor import run
 
@@ -88,10 +94,11 @@ def run_stage(stage: str, args: argparse.Namespace, cfg: dict) -> int:
     work = args.work
     if stage == "ingest":
         from .ingest import ingest
+        from .start import resolve_src
 
         if args.src is None:
-            raise SystemExit("ingest needs --src")
-        ingest(args.src, work, cfg)
+            raise SystemExit("ingest needs --src (a folder or .zip of audio)")
+        ingest(resolve_src(args.src, work), work, cfg)
     elif stage == "segment":
         from .segment import segment_all
 

@@ -498,3 +498,22 @@ def test_ingest_skips_unreadable_files_and_rejects_a_wrong_folder(tmp_path):
     assert [r["source_file"] for r in rows] == ["ಕನ್ನಡ call.wav"]
     with pytest.raises(SystemExit):
         ingest(tmp_path / "missing", tmp_path / "work", cfg)
+
+
+def test_audio_zip_is_extracted_safely(tmp_path):
+    import zipfile
+
+    from curate.start import unzip
+
+    archive = tmp_path / "combined_audio.zip"
+    with zipfile.ZipFile(archive, "w") as z:
+        z.writestr("combined_audio/a.wav", b"RIFF")
+        z.writestr("__MACOSX/combined_audio/._a.wav", b"x")
+        z.writestr("notes.txt", b"x")
+    folder = unzip(archive, tmp_path / "work")
+    assert [p.name for p in folder.rglob("*") if p.is_file()] == ["a.wav"]
+    bad = tmp_path / "bad.zip"
+    with zipfile.ZipFile(bad, "w") as z:
+        z.writestr("../../evil.wav", b"x")
+    with pytest.raises(SystemExit):
+        unzip(bad, tmp_path / "work")
