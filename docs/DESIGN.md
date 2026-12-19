@@ -4,9 +4,9 @@
 Code: https://github.com/Pranav-0710/indic-asr-curation · runs end to end on the provided sample: `python -m curate all`
 
 **In short.**
-- **Output.** From 5.5 h of calls and clips, 4.61 h of speech: **3.24 h accepted (70 %)**,
-  where two independent ASR systems agree and every audio and text check is clean. 1.24 h go
-  to a ranked review queue, and 0.13 h are rejected.
+- **Output.** From 5.5 h of calls and clips, 4.59 h of speech: **3.28 h accepted (71 %)**,
+  where two independent ASR systems agree and every audio and text check is clean. 1.19 h go
+  to a ranked review queue, and 0.12 h are rejected.
 - **The checks are measured, not just listed.** On every accepted segment I planted known
   failures, and the checks caught:
   - 100 % of swapped, looped, wrong-language and over-silence transcripts;
@@ -16,10 +16,11 @@ Code: https://github.com/Pranav-0710/indic-asr-curation · runs end to end on th
   Prisma's text, said the threshold could loosen. A blind A/B audit found Prisma's transcript
   the better one in only 14 of 30 of those segments. Tamil stays strict, and only A/B audits
   may loosen a threshold now (§4.2).
-- **The weakest part:** speaker labels alternate as in a conversation in only 5 of the 14
-  mono calls (§3.1, §6).
+- **The weakest part:** speaker separation. A fix for channel drift raised the mono calls
+  separated from 5 to 11 of 14. In the other 3, I heard two voices that no model here could
+  tell apart, and their segments are flagged `speakers_resolved: false` (§3.1, §6).
 - **Cost at scale:** Prisma at ₹20 per audio hour, so ≈ ₹20,000 per 1,000 h. The real
-  bottleneck is human review, about 27 % of speech hours (§5).
+  bottleneck is human review, about 26 % of speech hours (§5).
 
 ## 1. The problem, and what the sample taught me first
 
@@ -86,14 +87,25 @@ denormal floats; flushing them to zero made the speaker-embedding step on one ca
 170 s to about 20 s.
 
 **The diarizer is checked, not trusted.** A two-party call changes speaker several times a
-minute. Measured per call, the labels alternated 2.5–8 times a minute in 5 of the 14 mono
-calls. In the other 9 they changed less than once a minute: either one cluster, or two
-clusters that split the call into time blocks, which is one voice cut in two by channel
-drift, not two people. For those calls the pipeline keeps one speaker ID instead of two
-false ones and records the rate (`source_turns_per_min`) on every segment. Full pyannote gave
-the same picture on the two of them I ran it on. Whether those recordings are really one voice
-or two voices neither diarizer could separate, only listening can settle; until then their
-segment boundaries come from pauses alone (§6).
+minute, so the pipeline measures how often each call's labels alternate. The first version
+passed that check on only 5 of the 14 mono calls. On the other 9 the labels changed less than
+once a minute: either one cluster, or two clusters that split the call into blocks of 6–9
+minutes. That pattern is not two people taking turns. Slow drift in the phone channel was a
+bigger difference than the two voices, and the clustering followed the drift.
+
+The fix is to subtract each speaker embedding's 2-minute running mean before clustering. That
+removes slow channel change and keeps what changes turn to turn. With it, 6 of the 9 failing
+calls separate into two speakers alternating 4–14 times a minute, like the calls that worked.
+The 5 calls that already worked come out unchanged.
+
+The remaining 3 (calls 001, 017 and 023, all Kannada) still show no speaker structure. I listened
+to two of them: there are two voices. Neither my diarizer nor full pyannote can tell them apart
+on this line; pyannote's own segmentation model hears one voice in every 10-second window, against
+85 % of windows with two voices on a call it separates. For those 3 calls the pipeline says so
+instead of guessing. Their segments carry `speakers_resolved: false` and the speaker ID
+`<call>:unresolved`, so a segment may hold both voices. Their transcripts are still validated
+like any other, since an (audio, text) pair is valid ASR data whoever speaks, but they must not
+be used for anything speaker-level (§6).
 
 The cut: take runs of one speaker's speech; merge runs separated by < 0.5 s; **cut out overlap**
 (a transcript of two voices is never a valid single-speaker label); split anything over 20 s at
@@ -192,20 +204,16 @@ segments (robust median and MAD), because languages pack different numbers of ch
 a second: measured medians were 15.2 characters per speech-second for Tamil against 10.6 for
 Gujarati.
 
-† Measured on raw UTF-8 bytes, as is common for English, the ratio wrongly rejects long natural
-Indic sentences: each Indic letter is three bytes sharing a lead byte, so a plain 260-letter
-Kannada test sentence scored 2.69 and would have been rejected as a loop. Per character it
-scores 1.49. No natural transcript in the sample scores above 1.9, and synthetic loops score
-6–12. The two real loops in the sample were short and were caught by the repeat count.
+† On raw UTF-8 bytes, as usual for English, the ratio rejects long natural Indic sentences:
+each Indic letter is three bytes sharing a lead byte, so a plain Kannada test sentence scored
+2.69, a "loop". Per character it scores 1.49. No natural transcript in the sample exceeds 1.9,
+and synthetic loops score 6–12.
 
-A real example from the sample: a 19 s Bengali turn where Prisma's transcript begins with
-"এবার পরে যখন কাকাবাবু…" and the checker's begins mid-sentence, about a third of the way in.
-CER 0.37, so it went to review. Here the shipped label was the complete one: CER cannot say
-*which* side is incomplete, so this review was a false alarm that costs a reviewer a minute.
-The reverse, Prisma dropping audio, is the dangerous case. The length check flags it whatever
-the CER threshold. It flags 118 segments. At the default threshold, another rule also flags
-every one of them, so the length check matters most as a safety net if a language's threshold
-is ever loosened (§4.3 measures it).
+CER is symmetric, so it cannot say *which* side is incomplete. In a 19 s Bengali turn the
+checker's transcript started a third of the way in (CER 0.37, review): the shipped label was
+the complete one, and the review was a false alarm. The dangerous case is the reverse, Prisma
+dropping audio. The length check flags that independently of the CER threshold, as a safety
+net for a loosened threshold (§4.3 measures it).
 
 ### 3.6 When validation signals disagree
 
@@ -218,14 +226,11 @@ agreeing perfectly on a transcript of the wrong language would score well. Inste
   phone number, partial agreement (overlap in mono calls is already cut out at segmentation);
 - only a segment with **every** signal clean is accepted.
 
-Disagreements are information, not noise. LID says Kannada while the ASR vote says Tamil:
-review, with both shown. A turn labelled with a language that is not its call's main one goes
-to review even when everything else agrees. The sample showed why: in two Tamil calls, LID gave
-Telugu to 37 short turns, and both ASR systems, told "Telugu", wrote Tamil words in Telugu
-script. Most of those were already caught by disagreement or empty output, but 3 had the two
-systems agreeing and would have been accepted. Agreement cannot catch two systems obeying the
-same wrong instruction; only the call-level view can. ASR systems agree but the audio is
-clipped: review, since the systems may have agreed on a plausible guess. The decision record lists *every* reason, so a
+Disagreements are information, not noise. A turn labelled with a language that is not its
+call's main one goes to review even when everything else agrees. The sample showed why: in two
+Tamil calls LID gave Telugu to some short turns, and both ASR systems, told "Telugu", wrote the
+Tamil words in Telugu script and agreed. Agreement cannot catch two systems obeying the same
+wrong instruction; only the call-level view can. The decision record lists *every* reason, so a
 reviewer sees exactly why a segment is there.
 
 The **review queue** is ranked so a reviewer's hour recovers the most training audio:
@@ -234,10 +239,8 @@ doubt comes first; a short one with five doubts comes last. The reviewer sees bo
 and may ship either: in the Tamil A/B audit, the checker's text was the right one in half of
 the disagreements. The checker's own confidence was higher when it was (median 0.86 against
 0.77), a lead for pre-selecting a transcript, though 30 segments are too few to make it a
-rule. In production the verdicts would
-also feed calibration (not built here). They are a biased sample, since the queue is by
-definition the doubtful band, so they can refine the thresholds of that band but do not
-replace a stratified audit.
+rule. Review verdicts could later refine the thresholds of the doubtful band (not built here),
+but they are a biased sample and do not replace a blind audit.
 
 ### 3.7 Metadata
 
@@ -263,32 +266,35 @@ One JSONL row per segment, **including rejects**, so yield and reasons can be au
 
 ### 4.1 What came out
 
-The whole sample went through the pipeline: 82 files, 5.51 h. Segmentation kept 4.61 h of
-speech in 2,741 segments (median 4.4 s, maximum 20 s). Silence, overlap and turns under 1 s
+The whole sample went through the pipeline: 82 files, 5.51 h. Segmentation kept 4.59 h of
+speech in 2,791 segments (median 4.2 s, maximum 20 s). Silence, overlap and turns under 1 s
 were dropped.
 
 | Language | Segments | Hours | Accepted | Review | Rejected | Main reasons held back |
 |---|---:|---:|---:|---:|---:|---|
-| Kannada | 757 | 1.71 | 1.14 h (67 %) | 0.57 h | 0.01 h | cut through continuous speech, partial agreement |
-| Hindi | 497 | 0.94 | 0.81 h (86 %) | 0.12 h | 0.01 h | partial agreement, unusual speaking rate, shorter shipped text |
+| Kannada | 756 | 1.71 | 1.17 h (68 %) | 0.54 h | 0.00 h | cut through continuous speech, partial agreement |
+| Hindi | 517 | 0.94 | 0.81 h (87 %) | 0.11 h | 0.01 h | partial agreement, shorter shipped text, unusual rate |
 | Bengali | 501 | 0.74 | 0.61 h (82 %) | 0.13 h | 0.00 h | partial agreement, unsure language |
-| Gujarati | 465 | 0.68 | 0.37 h (54 %) | 0.25 h | 0.06 h | partial agreement, unsure language, disagreement |
-| Tamil (audited) | 459 | 0.48 | 0.31 h (65 %) | 0.15 h | 0.02 h | partial agreement, unsure language |
-| Telugu, Marathi | 62 | 0.05 | 2 clips | 0.02 h | 0.03 h | turns of Tamil or Gujarati calls with another language's label |
-| **Total** | **2,741** | **4.61** | **3.24 h (70 %)** | **1.24 h** | **0.13 h** | |
+| Gujarati | 475 | 0.68 | 0.36 h (53 %) | 0.25 h | 0.06 h | partial agreement, unsure language, disagreement |
+| Tamil (audited) | 474 | 0.47 | 0.32 h (68 %) | 0.14 h | 0.01 h | partial agreement, unsure language |
+| Telugu, Marathi | 68 | 0.05 | 2 clips | 0.02 h | 0.03 h | turns of Tamil or Gujarati calls with another language's label |
+| **Total** | **2,791** | **4.59** | **3.28 h (71 %)** | **1.19 h** | **0.12 h** | |
 
 Percentages are of each language's hours. What the numbers say:
 
 - **Gujarati has the lowest yield,** and it was predictable before any transcript existed.
   Acoustic LID was unsure about 18 % of Gujarati segments, against 3 % for Kannada. The two ASR
-  systems also agree least on Gujarati (median CER 0.12, against 0.04–0.06 for Hindi, Bengali
+  systems also agree least on Gujarati (median CER 0.11, against 0.04–0.05 for Hindi, Bengali
   and Kannada).
 - **Kannada's review queue is mostly `cut_mid_speech`** (111 segments). All of them come from
-  the three Kannada calls whose speaker labels barely alternate (§3.1): long single-label runs
-  had to be cut at 20 s. The fourth Kannada call, where the diarizer found two speakers taking
-  turns about 8 times a minute, produced none. The transcripts may be fine; the cut edges are
-  the doubt.
-- **Rejects are cheap:** 0.13 h, under 3 % of segmented audio. The pipeline holds back by
+  the three Kannada calls whose voices could not be separated (§3.1): with one label for the
+  whole call, long runs had to be cut at 20 s. The fourth Kannada call, separated into two
+  speakers alternating about 9 times a minute, produced none. The transcripts may be fine;
+  the cut edges are the doubt.
+- **Speaker-wise data:** 0.90 h of the accepted audio comes from those three calls
+  (`speakers_resolved: false`). Filtering on that field leaves 2.38 h of accepted segments
+  that each hold one known speaker.
+- **Rejects are cheap:** 0.12 h, under 3 % of segmented audio. The pipeline holds back by
   sending to review, not by throwing away.
 - **Two 1-second clips were accepted as Telugu** ("okay madam" and similar). Their language is
   genuinely ambiguous; a clip has no call to supply a prior.
@@ -348,23 +354,23 @@ only from an A/B audit.
 
 ### 4.3 Planted failures: how often each check catches a known error
 
-A human audit is slow and small. To measure the checks themselves, every one of the 1,870
+A human audit is slow and small. To measure the checks themselves, every one of the 1,912
 accepted segments was broken in one known way at a time (`curate.faults`), and the unchanged
 decision logic was run again. "Caught" means the segment no longer comes out accepted. This
 costs no API calls, uses no human labels, and was never used to tune the CER thresholds.
 
 | Planted failure | Planted | Caught | Rejected | Main signal |
 |---|---:|---:|---:|---|
-| last 30 % of words dropped | 1,737 | 100 % | 6 % | `shipped_text_shorter`, partial agreement |
-| first 30 % of words dropped | 1,737 | 99 % | 4 % | `shipped_text_shorter`, partial agreement |
-| last half of words dropped | 1,737 | 100 % | 80 % | `shipped_text_shorter`, `asr_disagree` |
-| another segment's transcript (same language) | 1,870 | 100 % | 100 % | `asr_disagree` |
-| … of similar length | 1,867 | 100 % | 100 % | `asr_disagree`, `shipped_text_shorter` |
-| a word or two-word phrase looped | 1,866–1,870 | 100 % | 100 % | `repetition_loop` |
-| text in another language's script | 1,870 | 100 % | 100 % | `asr_disagree`, `wrong_script` |
-| same text on audio with 5 % speech | 1,870 | 100 % | 100 % | `little_speech`, `rate_implausible` |
-| one word replaced | 1,496 | 38 % | 0 % | partial agreement |
-| both systems share the same wrong text | 1,867 | 1 % | 0 % | `rate_unusual` |
+| last 30 % of words dropped | 1,777 | 100 % | 6 % | `shipped_text_shorter`, partial agreement |
+| first 30 % of words dropped | 1,777 | 99 % | 4 % | `shipped_text_shorter`, partial agreement |
+| last half of words dropped | 1,777 | 100 % | 80 % | `shipped_text_shorter`, `asr_disagree` |
+| another segment's transcript (same language) | 1,912 | 100 % | 100 % | `asr_disagree` |
+| … of similar length | 1,908 | 100 % | 100 % | `asr_disagree`, `shipped_text_shorter` |
+| a word or two-word phrase looped | 1,909–1,912 | 100 % | 100 % | `repetition_loop` |
+| text in another language's script | 1,912 | 100 % | 100 % | `asr_disagree`, `wrong_script` |
+| same text on audio with 5 % speech | 1,912 | 100 % | 100 % | `little_speech`, `rate_implausible` |
+| one word replaced | 1,529 | 37 % | 0 % | partial agreement |
+| both systems share the same wrong text | 1,908 | 1 % | 0 % | `rate_unusual` |
 
 Three things this showed:
 
@@ -375,20 +381,21 @@ Three things this showed:
   missing), for a cost of 5 accepted segments in the whole dataset, so the check stays at 85 %.
   At the default 0.15 the catch rate is 98–100 %.
 - **Single-word slips mostly pass, by design.** That is what "minor" means: a label with one
-  wrong word in fifteen is still useful training data. 38 % are caught overall.
+  wrong word in fifteen is still useful training data. 37 % are caught overall.
 - **A shared error is invisible to agreement.** If both systems write the same wrong text, only
   speaking rate or script can object, and they rarely do. This is the limit of a two-system
   design, and the only defence is a human sample of accepted data (§6).
 
 ### 4.4 Failures the pipeline caught, from the sample itself
 
-1. **Agreement on the wrong language.** In two Tamil calls, short turns were labelled Telugu,
-   and 3 of them had both systems agreeing on Telugu-script text. The rule "a turn in a language
+1. **Agreement on the wrong language.** In two Tamil calls, 43 short turns were labelled
+   Telugu, and 2 of them had both systems agreeing on Telugu-script text, with nothing else
+   wrong. The rule "a turn in a language
    other than its call's main one needs a person" caught what agreement could not.
 2. **A diarizer that looked fine but wasn't.** Speaker counts looked plausible: 2 speakers in 11
-   of 14 calls. Only measuring how often the labels alternate showed that 6 of those "two-speaker"
-   calls were one voice split into time blocks. They now get one speaker ID, and the rate is
-   recorded for review (§3.1).
+   of 14 calls. Only measuring how often the labels alternate showed that most of those
+   "two-speaker" calls were split into blocks of minutes, following channel drift, not voices.
+   Removing the drift fixed 6 calls; the 3 it could not fix are flagged (§3.1).
 3. **Missing words.** The three audited Tamil transcripts with missing words were all rejected.
 4. **My own primed audit.** Audit 1 would have loosened Tamil and accepted about 0.11 h of
    transcripts that are wrong about half the time. A blind A/B audit caught it (§4.2).
@@ -414,11 +421,11 @@ two-channel call and a mono call went through every stage in 9 minutes, with no 
 | ingest (hash, probe, decode, bandwidth) | not logged; seconds per file | n/a | disk, ffmpeg |
 | segment (VAD, diarization, cut) | 55 min | 0.17 | speaker embeddings on CPU |
 | language ID | 14 min | 0.04 | ECAPA on CPU |
-| Prisma | 55 min for 2,858 requests | n/a | the 1 request/s limit, not compute |
-| checker (IndicConformer) | 64 min for 4.73 h | 0.14–0.22 | CPU encoder (0.14 steady; the first pass ran slower) |
+| Prisma | 63 min for 3,257 requests | n/a | the 1 request/s limit, not compute |
+| checker (IndicConformer) | 68 min for 5.28 h | 0.14–0.22 | CPU encoder (0.14 steady; the first pass ran slower) |
 | validate + export | < 1 min | n/a | n/a |
 
-Prisma cost for the run: 4.73 h × ₹20/h ≈ ₹95.
+Prisma cost, including a rerun of 399 re-segmented turns: 5.28 h × ₹20/h ≈ ₹106.
 
 **Design for 1,000+ hours:**
 
@@ -434,8 +441,8 @@ Prisma cost for the run: 4.73 h × ₹20/h ≈ ₹95.
 - **Use Prisma Batch, not REST.** 1,000 raw hours keeps about 840 h of speech, roughly 500 k
   segments at this sample's 6 s mean. At 1 request/s that is about 6 days per API key. The
   batch API avoids that limit by taking whole files. Cost is ₹20/h, so ≈ ₹20,000 per 1,000 h.
-- **Human review is the real bottleneck.** The sample sent 27 % of segmented hours to review:
-  about 230 h per 1,000 raw hours, or about 700 person-hours if review takes 3× real time (an
+- **Human review is the real bottleneck.** The sample sent 26 % of segmented hours to review:
+  about 220 h per 1,000 raw hours, or about 650 person-hours if review takes 3× real time (an
   assumption, not measured). Four levers bring that down:
   - a blind A/B audit per language (30 segments, about 20 minutes of one native speaker's
     time) to decide, with evidence, whether its threshold can loosen. In Tamil it said no,
@@ -463,12 +470,12 @@ Prisma cost for the run: 4.73 h × ₹20/h ≈ ₹95.
   primed. The planted failures bound what the checks miss, but a blind audit of accepted
   segments, per language and with native speakers, is the first thing to add. I can judge
   only Tamil.
-- **Speaker separation failed or is unverifiable on 9 of 14 mono calls.** Two diarizers agree
-  those calls are dominated by one voice. Nobody has listened, so if two similar voices are
-  there, segments may cross a speaker change. This is the weakest part of the
-  "single-speaker" claim. The pipeline records the evidence (`source_turns_per_min`), and the
-  first fix is to listen to those 9 calls. There are no reference speaker labels, so no
-  diarization error rate could be measured.
+- **Speaker separation fails on 3 of 14 mono calls,** with 0.90 h of accepted audio. I heard two
+  voices in two of them; no model here separates them. Their segments may hold both voices
+  and are flagged `speakers_resolved: false`. The 6 calls fixed by drift removal were checked
+  by their turn rate, not by listening. There are no reference speaker labels, so no
+  diarization error rate could be measured. Next steps: a speaker-change model trained on
+  telephone Indic speech, or a human pass to mark turns on such calls.
 - **The test split measures clips, not calls,** on this sample (§4.1).
 - **Code-mixing is undercounted.** Both systems write English words in the native script (in
   Tamil script, "personal life" becomes "பர்சனல் லைஃப்"), so the Latin-share flag reads ~0 %

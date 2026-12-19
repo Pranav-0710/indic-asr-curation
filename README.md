@@ -6,7 +6,22 @@ systems agree on, the metadata to trace every label back to its source, and a ra
 queue for everything the machines could not settle.
 
 The design, the reasoning behind each threshold, the results on the sample and the plan for
-thousands of hours are in **[docs/DESIGN.md](docs/DESIGN.md)**.
+thousands of hours are in **[docs/DESIGN.md](docs/DESIGN.md)** ([PDF](docs/DESIGN.pdf)).
+
+**On the provided sample** (82 files, 5.5 h, Kannada, Hindi, Bengali, Gujarati, Tamil):
+
+| | |
+|---|---|
+| Speech kept | 4.59 h in 2,791 segments of 1–20 s |
+| Accepted | **3.28 h (71 %)**: two independent ASR systems agree, every audio and text check clean |
+| Review queue | 1.19 h, ranked so a reviewer's first hour recovers the most audio |
+| Rejected | 0.12 h |
+| Planted failures caught | 100 % of swapped, looped, wrong-language and over-silence transcripts; 99–100 % of 30 % truncations ([§4.3](docs/DESIGN.md)) |
+| Human audits | blind A/B labelling pages; one overturned an earlier audit ([§4.2](docs/DESIGN.md)) |
+| Cost | Prisma ₹20 per audio hour (≈ ₹106 for this run); everything else runs locally on CPU |
+
+Quick start, after the setup below: `uv sync`, then `uv run python -m curate all --src path/to/audio`.
+The results land in `out/`; `out/DATASET_CARD.md` summarises them.
 
 ```
  sources ─► ingest ─► segment ─► lid ─► asr ─────────► validate ─► export
