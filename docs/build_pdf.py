@@ -21,16 +21,16 @@ BROWSERS = [
     "chromium",
 ]
 CSS = """
-@page { size: A4; margin: 14mm 14mm 14mm 14mm; }
-body { font-family: "Segoe UI", "Nirmala UI", "Noto Sans", sans-serif; font-size: 9.4pt;
-       line-height: 1.4; color: #1b1b1f; }
+@page { size: A4; margin: 15mm 16mm 15mm 16mm; }
+body { font-family: "Segoe UI", "Nirmala UI", "Noto Sans", sans-serif; font-size: 10pt;
+       line-height: 1.45; color: #1b1b1f; }
 h1 { font-size: 18pt; margin: 0 0 4pt; }
-h2 { font-size: 13pt; margin: 14pt 0 4pt; border-bottom: 1px solid #ccd; padding-bottom: 2pt;
-     break-after: avoid; }
+h2 { font-size: 14pt; margin: 16pt 0 6pt; color: #1e3a8a; border-bottom: 1px solid #ccd;
+     padding-bottom: 2pt; break-after: avoid; }
 h3 { font-size: 11pt; margin: 10pt 0 3pt; break-after: avoid; }
 p, li { margin: 3pt 0; }
 ul, ol { padding-left: 16pt; margin: 3pt 0; }
-table { border-collapse: collapse; margin: 6pt 0; font-size: 8.6pt; width: 100%; }
+table { border-collapse: collapse; margin: 6pt 0; font-size: 9pt; width: 100%; }
 tr { break-inside: avoid; }
 th, td { border: 1px solid #c8c8d0; padding: 2.5pt 5pt; vertical-align: top; }
 th { background: #eef0f5; text-align: left; }
@@ -41,7 +41,7 @@ pre { background: #f6f7f9; border: 1px solid #dde; padding: 6pt; font-size: 7.4p
 pre code { background: none; padding: 0; font-size: inherit; }
 hr { border: none; border-top: 1px solid #ccd; margin: 12pt 0 6pt; }
 a { color: #1d4ed8; text-decoration: none; }
-img { width: 100%; display: block; margin: 6pt 0; break-inside: avoid; }
+img { width: 100%; display: block; margin: 8pt 0 10pt; break-inside: avoid; }
 """
 
 
