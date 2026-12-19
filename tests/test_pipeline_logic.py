@@ -6,6 +6,7 @@ import pytest
 from curate import textnorm
 from curate.common import load_config, segment_id
 from curate.export import assign_splits, split_of
+from curate.gold import pair_candidate
 from curate.lid import candidates, constrain
 from curate.segment import FRAME_S, cluster, cut_segments
 from curate.validate import judge, pick_language, rate_bands
@@ -392,3 +393,15 @@ def test_drift_removal_separates_speakers_hidden_by_a_slow_channel_change():
     fixed, k = cluster(remove_drift(emb, 160))
     agree = lambda lab: max((lab == (voice > 0)).mean(), (lab != (voice > 0)).mean())  # noqa: E731
     assert agree(raw) < 0.7 and k == 2 and agree(fixed) > 0.9
+
+
+def test_pair_audit_samples_what_a_looser_threshold_would_add():
+    row = {"language": "ta", "asr_cer": 0.3, "decision": "review"}
+    assert pair_candidate({**row, "reasons": ["asr_partial_agreement"]}, "ta", 0.15, 0.5)
+    assert not pair_candidate(
+        {**row, "reasons": ["asr_partial_agreement", "low_snr"]}, "ta", 0.15, 0.5
+    )
+    assert not pair_candidate({**row, "reasons": ["asr_partial_agreement"]}, "ta", 0.0, 0.15)
+    ok = {"language": "ta", "asr_cer": 0.0, "decision": "accept", "reasons": []}
+    assert pair_candidate(ok, "ta", 0.0, 0.04)
+    assert not pair_candidate(ok, "kn", 0.0, 0.04)

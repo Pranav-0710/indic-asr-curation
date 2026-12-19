@@ -1,7 +1,7 @@
 # A multilingual ASR data-curation pipeline
 
 **Jey Pranav** · Data + Solutions assignment, Gnani.ai · December 2026<br>
-Code: https://github.com/Pranav-0710/indic-asr-curation · runs end to end on the provided sample: `python -m curate all`
+Code: https://github.com/Pranav-0710/indic-asr-curation · runs end to end on the provided sample: `python -m curate all --src <audio folder>`
 
 **In short.**
 - **Output.** From 5.5 h of calls and clips, 4.59 h of speech: **3.28 h accepted (71 %)**,
@@ -14,11 +14,11 @@ Code: https://github.com/Pranav-0710/indic-asr-curation · runs end to end on th
   - 1 % of an error both systems share, the known blind spot of agreement (§4.3).
 - **A human audit that overturned my own first audit.** My first Tamil audit, which showed
   Prisma's text, said the threshold could loosen. A blind A/B audit found Prisma's transcript
-  the better one in only 14 of 30 of those segments. Tamil stays strict, and only A/B audits
-  may loosen a threshold now. A third blind audit, of the accepted band, measured what ships:
+  the better one in only 14 of 30 of those segments. Tamil stays strict, and by policy only
+  A/B audits may loosen a threshold now. A third blind audit, of the accepted band, measured what ships:
   Prisma's Tamil transcript fully right in 26 of 30 (87 %, 95 % lower bound 70 %) (§4.2).
 - **The weakest part:** speaker separation. A fix for channel drift raised the mono calls
-  separated from 5 to 11 of 14. In the other 3, I heard two voices that no model here could
+  separated from 5 to 11 of 14. In the other 3 (I listened to two), I heard two voices that no model here could
   tell apart, and their segments are flagged `speakers_resolved: false` (§3.1, §6).
 - **Cost at scale:** Prisma at ₹20 per audio hour, so ≈ ₹20,000 per 1,000 h. The real
   bottleneck is human review, about 26 % of speech hours (§5).
@@ -38,8 +38,8 @@ shaped the design:
 | 63 files are 0.35–18 s clips; 19 are 5–31 min calls | two entry paths: clips are trimmed, calls are segmented |
 | 5 calls are stereo with **one speaker per channel** (L/R correlation ≈ 0, each channel dominant ~half the time) | channel = speaker: no diarization needed, no overlap problem, but bleed between channels must be removed |
 | 14 calls are mono mixes | diarization + overlap detection |
-| 21 files say 44.1/48 kHz, but in 17 of them **99.5 % of the energy sits below 4.5 kHz**; 60 of all 82 are telephone-band | the manifest records the *effective* bandwidth so a training run can filter or condition on it |
-| Some files hold long digital silence (49 % of one file is below −120 dBFS) or clipping (up to 0.17 % of samples) | audio checks before any transcript is trusted |
+| 21 files say 44.1/48 kHz, but in 15 of them **99.5 % of the energy sits below 4.2 kHz**; 60 of all 82 are telephone-band | the manifest records the *effective* bandwidth so a training run can filter or condition on it |
+| Some files hold long digital silence (up to 59 % of one channel is below −120 dBFS) or clipping (up to 0.17 % of samples) | audio checks before any transcript is trusted |
 | Acoustic language ID on a few 1–2 s clips voted *Uzbek, Faroese, Romanian* | per-segment LID is unreliable on short turns; it needs priors |
 
 The audio (calls and clips together) is in Kannada (≈110 min), Hindi (≈62), Gujarati (≈58),
@@ -77,11 +77,11 @@ cuts them:
   speaker embeddings of 1.5 s speech windows, clustered over the whole call (cosine, average
   linkage, number of speakers chosen by silhouette); each frame takes the majority label of the
   windows covering it. *Clips*: one speaker by construction;
-- **overlap**: the number of simultaneous speakers per frame, from pyannote 3.1's segmentation
-  model.
+- **overlap**: the number of simultaneous speakers per frame, from pyannote's segmentation-3.0
+  model (run with a 2.5 s step).
 
 This is pyannote 3.1's own two-step design with a cheaper second step: on this laptop's CPU
-the full pipeline measured 0.52× real time, this version 0.15–0.17×. On 5-minute excerpts of
+the full pipeline measured 0.57× real time, this version 0.15–0.17×. On 5-minute excerpts of
 three calls the two agreed (one voice in two, two alternating speakers in the third); on a GPU
 the full pipeline is a drop-in swap. One finding on the way: quiet telephone audio is full of
 denormal floats; flushing them to zero made the speaker-embedding step on one call go from
@@ -89,15 +89,15 @@ denormal floats; flushing them to zero made the speaker-embedding step on one ca
 
 **The diarizer is checked, not trusted.** A two-party call changes speaker several times a
 minute, so the pipeline measures how often each call's labels alternate. The first version
-passed that check on only 5 of the 14 mono calls. On the other 9 the labels changed less than
-once a minute: either one cluster, or two clusters that split the call into blocks of 6–9
-minutes. That pattern is not two people taking turns. Slow drift in the phone channel was a
+clearly passed that check on only 5 of the 14 mono calls. On the other 9 the labels changed
+about once a minute or less (one was borderline at 1.05): either one cluster, or two clusters
+that split the call into blocks of minutes. That pattern is not two people taking turns. Slow drift in the phone channel was a
 bigger difference than the two voices, and the clustering followed the drift.
 
 The fix is to subtract each speaker embedding's 2-minute running mean before clustering. That
 removes slow channel change and keeps what changes turn to turn. With it, 6 of the 9 failing
 calls separate into two speakers alternating 4–14 times a minute, like the calls that worked.
-The 5 calls that already worked come out unchanged.
+The 5 calls that already worked come out essentially unchanged.
 
 The remaining 3 (calls 001, 017 and 023, all Kannada) still show no speaker structure. I listened
 to two of them: there are two voices. Neither my diarizer nor full pyannote can tell them apart
@@ -172,14 +172,15 @@ whole word "wrong" while the label is still 90 % right.
 - \> 0.60 → **reject**: the systems heard different things.
 
 The default accept threshold is a strict 0.15, for every language. A language may earn a looser
-one only from a **blind A/B audit** (`curate.gold pairs`). A speaker of the language listens to
+one only from a **blind A/B audit** (`curate.gold pairs`, which samples exactly the segments
+the looser threshold would add). A speaker of the language listens to
 segments from the band in question and sees both transcripts as A and B, in a random order,
 never knowing which system wrote which, nor the CER or the machine's decision. They pick the
 right one, both, or neither.
 
 I learned to insist on that design the hard way, in Tamil, the language I speak (§4.2). My first
 audit showed only Prisma's transcript, and I judged all 48 segments below CER 0.60 correct. That
-suggested loosening Tamil to 0.50, raising its accepted audio from 65 % to 88 %. A second,
+suggested loosening Tamil to 0.50, raising its accepted audio from 68 % to 88 %. A second,
 blind A/B audit of fresh segments from exactly that band found Prisma's transcript the better
 one in only 14 of 30; the open checker's was better in the other 16. Seeing one plausible
 transcript while listening is enough to hear it as right. So Tamil stays at 0.15, like every
@@ -237,7 +238,7 @@ reviewer sees exactly why a segment is there.
 The **review queue** is ranked so a reviewer's hour recovers the most training audio:
 `priority = duration × (1 − CER) / number of doubts`. A long, nearly agreeing segment with one
 doubt comes first; a short one with five doubts comes last. The reviewer sees both transcripts
-and may ship either: in the Tamil A/B audit, the checker's text was the right one in half of
+and may ship either: in Tamil A/B audit 2, the checker's text was the right one in half of
 the disagreements. The checker's own confidence was higher when it was (median 0.86 against
 0.77), a lead for pre-selecting a transcript, though 30 segments are too few to make it a
 rule. Review verdicts could later refine the thresholds of the doubtful band (not built here),
@@ -261,8 +262,8 @@ version).
 ### 4.1 What came out
 
 The whole sample went through the pipeline: 82 files, 5.51 h. Segmentation kept 4.59 h of
-speech in 2,791 segments (median 4.2 s, maximum 20 s). Silence, overlap and turns under 1 s
-were dropped.
+speech in 2,791 segments (median 4.2 s, maximum 20 s). Silence, overlap and call turns under
+1 s were dropped; 4 pre-cut clips shorter than 1 s are kept and rejected as `too_short`.
 
 | Language | Segments | Hours | Accepted | Review | Rejected | Main reasons held back |
 |---|---:|---:|---:|---:|---:|---|
@@ -277,7 +278,7 @@ were dropped.
 Percentages are of each language's hours. What the numbers say:
 
 - **Gujarati has the lowest yield,** and it was predictable before any transcript existed.
-  Acoustic LID was unsure about 18 % of Gujarati segments, against 3 % for Kannada. The two ASR
+  Acoustic LID flagged 18 % of Gujarati segments as unsure, against 3 % for Kannada. The two ASR
   systems also agree least on Gujarati (median CER 0.11, against 0.04–0.05 for Hindi, Bengali
   and Kannada).
 - **Kannada's review queue is mostly `cut_mid_speech`** (111 segments). All of them come from
@@ -288,19 +289,17 @@ Percentages are of each language's hours. What the numbers say:
 - **Speaker-wise data:** 0.90 h of the accepted audio comes from those three calls
   (`speakers_resolved: false`). Filtering on that field leaves 2.38 h of accepted segments
   that each hold one known speaker.
-- **Rejects are cheap:** 0.12 h, under 3 % of segmented audio. The pipeline holds back by
-  sending to review, not by throwing away.
 - **Two 1-second clips were accepted as Telugu** ("okay madam" and similar). Their language is
   genuinely ambiguous; a clip has no call to supply a prior.
 
-Every language has train, dev and test audio, split by call or stand-alone clip, per
-language. With 3–4 calls per language, each test set is only 1–4 minutes, almost all
-stand-alone clips, so on this sample the test set measures clips, not calls. No clip is cut
+Each of the five main languages has train, dev and test audio, split by call or stand-alone
+clip, per language. With 3–4 calls per language, each test set is only 1–4 minutes: only clips
+for Kannada, Hindi, Gujarati and Tamil, and mostly one short two-channel call for Bengali. No clip is cut
 from a call (best cross-correlation of any clip against any call: 0.44).
 
 ### 4.2 Three human audits (Tamil), and why the second overturned the first
 
-**Audit 1: one transcript shown.** I labelled 58 Tamil segments, 12 from each agreement band
+**Audit 1: one transcript shown** (run before the final re-segmentation). I labelled 58 Tamil segments, 12 from each agreement band
 (the top band had only 10 in the whole set). The page played the audio and showed Prisma's
 transcript, never the CER or the decision, and took one verdict per segment.
 
@@ -308,14 +307,13 @@ transcript, never the CER or the decision, and took one verdict per segment.
 |---|---:|---:|---:|---:|---:|
 | 0.00–0.05 | 12 | 12 | 0 | 0 | 0.94 |
 | 0.05–0.15 | 12 | 12 | 0 | 0 | 0.90 |
-| 0.15–0.30 | 12 | 12 | 0 | 0 | 0.82 |
+| 0.15–0.30 | 12 | 12 | 0 | 0 | 0.81 |
 | 0.30–0.60 (highest audited: 0.50) | 12 | 12 | 0 | 0 | 0.70 |
 | > 0.60 (always rejected) | 10 | 7 | 3 | 0 | 0.71 |
 
-At face value, Prisma is right even where the systems disagree, and Tamil can loosen to 0.50.
-The only defects, 3 transcripts with missing words, were in the always-rejected band. But this
-was one rater, an in-sample threshold, and one transcript on screen while listening, so before
-acting on it I ran a test designed to fail it.
+At face value, Tamil can loosen to 0.50: the only defects, 3 transcripts with missing words
+(marked minor, though the page's rubric calls that wrong), were in the always-rejected band.
+But one rater saw one transcript while listening, so I ran a test designed to fail it.
 
 **Audits 2 and 3: blind A/B, fresh segments.** Each audit took 30 new Tamil segments, none
 from an earlier audit, and showed both transcripts as A and B in random order, never saying
@@ -329,8 +327,8 @@ band audit 1 would have loosened; audit 3 sampled what is accepted.
 
 Audit 2 refutes audit 1: Prisma's text was the better one in under half of that band, far from
 the 95 % needed to accept it unread. Shown one fluent transcript, a listener hears it as right.
-Tamil stays at 0.15, those segments go to review with both transcripts shown, and the config
-now takes a per-language threshold only from an A/B audit.
+Tamil stays at 0.15, those segments go to review with both transcripts shown, and by a policy
+recorded in `config.yaml` a per-language threshold now comes only from an A/B audit.
 
 Audit 3 is the first human-verified precision of accepted data: 87 %. All 4 errors sit between
 CER 0.04 and 0.10, each time with the checker's text the right one; the 15 segments below 0.04
@@ -361,9 +359,11 @@ costs no API calls, uses no human labels, and was never used to tune the CER thr
 
 Three things this showed:
 
-- **What a looser threshold costs, measured.** With Tamil at 0.50 (before audit 2), CER alone
-  missed 30 % truncations. The length check at 75 % of the checker's letters caught only 76 %
-  of them; at 85 %, 93 %, for a cost of 5 accepted segments overall, so it stays at 85 %.
+- **What a looser threshold costs, measured.** With Tamil at 0.50, CER alone misses 30 %
+  truncations. The length check at 75 % of the checker's letters catches 76 % of Tamil
+  end-truncations; at 85 %, 94 % (84 % of start-truncations), for a cost of 7 accepted
+  segments overall, so it stays at 85 %. At today's 0.15 it adds nothing measurable: the CER
+  rule catches the same truncations, and the length check is a safety net for looser thresholds.
 - **Single-word slips mostly pass, by design.** That is what "minor" means: a label with one
   wrong word in fifteen is still useful training data. 37 % are caught overall.
 - **A shared error is invisible to agreement.** If both systems write the same wrong text, only
@@ -377,10 +377,10 @@ Three things this showed:
    wrong. The rule "a turn in a language other than its call's main one needs a person"
    caught what agreement could not.
 2. **A diarizer that looked fine but wasn't.** Speaker counts looked plausible: 2 speakers in 11
-   of 14 calls. Only measuring how often the labels alternate showed that most of those
+   of 14 calls. Only measuring how often the labels alternate showed that about half of those
    "two-speaker" calls were split into blocks of minutes, following channel drift, not voices.
    Removing the drift fixed 6 calls; the 3 it could not fix are flagged (§3.1).
-3. **My own primed audit.** Audit 1 would have loosened Tamil and accepted about 0.11 h of
+3. **My own primed audit.** Audit 1 would have loosened Tamil and accepted about 0.09 h of
    transcripts that are wrong about half the time. A blind A/B audit caught it (§4.2).
 4. **Bugs of my own.** A code review found that the repetition check, measured on bytes as
    usual for English, would have rejected long clean Indic segments (§3.5). A fact-check of this
@@ -398,9 +398,9 @@ two-channel call and a mono call went through every stage in 9 minutes, with no 
 |---|---:|---:|---|
 | ingest (hash, probe, decode, bandwidth) | not logged; seconds per file | n/a | disk, ffmpeg |
 | segment (VAD, diarization, cut) | 55 min | 0.17 | speaker embeddings on CPU |
-| language ID | 14 min | 0.04 | ECAPA on CPU |
+| language ID | 9 min | 0.03 | ECAPA on CPU |
 | Prisma | 63 min for 3,257 requests | n/a | the 1 request/s limit, not compute |
-| checker (IndicConformer) | 68 min for 5.28 h | 0.14–0.22 | CPU encoder (0.14 steady; the first pass ran slower) |
+| checker (IndicConformer) | 68 min for 5.28 h | 0.22 overall | CPU encoder (0.14 steady; the first pass and the runner-up-language pass ran slower) |
 | validate + export | < 1 min | n/a | n/a |
 
 Prisma cost, including a rerun of 399 re-segmented turns: 5.28 h × ₹20/h ≈ ₹106.
@@ -408,8 +408,8 @@ Prisma cost, including a rerun of 399 re-segmented turns: 5.28 h × ₹20/h ≈ 
 **Design for 1,000+ hours:**
 
 - **The unit of work is one source file,** named by its SHA-256. Every stage is a map over
-  files. There are only two small reduce steps: the corpus language set for clips, and each
-  language's speaking-rate band. So the pipeline shards across any number of workers, for
+  files. There are only three small reduce steps: the corpus language set for clips, each
+  language's speaking-rate band, and the per-language split assignment. So the pipeline shards across any number of workers, for
   example a job queue over object storage. Because every output is keyed by content, reruns
   are idempotent, and a crashed worker's file is simply picked up again.
 - **GPUs for the two heavy models** (full pyannote, batched checker). On one CPU laptop the
@@ -436,7 +436,7 @@ Prisma cost, including a rerun of 399 re-segmented turns: 5.28 h × ₹20/h ≈ 
   Telugu-script case showed. "Accepted" means machine-agreed and audio-checked, not
   human-verified. Its error rate is known only where a human audited it, and a wrong
   transcript that both systems share passes almost always (§4.3).
-- **Accepted precision is measured for Tamil only, and is 87 %** (lower bound 70 %, §4.2):
+- **Accepted precision is estimated for Tamil only, at 87 %** (95 % interval 70–95 %, §4.2):
   about one accepted Tamil segment in eight has a wrong word or more. Other languages are
   bounded only by the planted failures. A blind audit of accepted segments per language, with
   native speakers, is the first thing to add; I can judge only Tamil.
@@ -446,12 +446,13 @@ Prisma cost, including a rerun of 399 re-segmented turns: 5.28 h × ₹20/h ≈ 
   by their turn rate, not by listening. There are no reference speaker labels, so no
   diarization error rate could be measured. Next steps: a speaker-change model trained on
   telephone Indic speech, or a human pass to mark turns on such calls.
-- **The test split measures clips, not calls,** on this sample (§4.1).
+- **The test split is mostly clips, not calls,** on this sample (§4.1).
 - **Code-mixing is undercounted.** Both systems write English words in the native script (in
   Tamil script, "personal life" becomes "பர்சனல் லைஃப்"), so the Latin-share flag reads ~0 %
   although code-mixing is common. Measuring it needs word-level detection of English loanwords
   written in Indic script.
-- **Overlap is plausible but unverified.** The median is 0.8 % of speech. Two calls stand out
+- **Overlap is plausible but unverified.** The median is 0.8 % of speech (from the overlap
+  tracks; the manifest's `source_overlap_share` is a share of the whole call). Two calls stand out
   at ~15 %: the two Tamil calls that also produced the Telugu-labelled turns, which suggests
   noisy audio rather than real crosstalk.
 - **PII checks are shallow.** Regexes and spoken-digit word lists found nothing. But numbers

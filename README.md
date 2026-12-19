@@ -12,12 +12,12 @@ thousands of hours are in **[docs/DESIGN.md](docs/DESIGN.md)** ([PDF](docs/DESIG
 
 | | |
 |---|---|
-| Speech kept | 4.59 h in 2,791 segments of 1–20 s |
+| Speech kept | 4.59 h in 2,791 segments of up to 20 s (calls cut to 1–20 s) |
 | Accepted | **3.28 h (71 %)**: two independent ASR systems agree, every audio and text check clean |
 | Review queue | 1.19 h, ranked so a reviewer's first hour recovers the most audio |
 | Rejected | 0.12 h |
 | Planted failures caught | 100 % of swapped, looped, wrong-language and over-silence transcripts; 99–100 % of 30 % truncations ([§4.3](docs/DESIGN.md)) |
-| Human audits | three blind Tamil audits: accepted transcripts fully right in 26 of 30 (87 %, 95 % lower bound 70 %); one audit overturned an earlier one ([§4.2](docs/DESIGN.md)) |
+| Human audits | three Tamil audits, two of them blind A/B: accepted transcripts fully right in 26 of 30 (87 %, 95 % lower bound 70 %); one audit overturned an earlier one ([§4.2](docs/DESIGN.md)) |
 | Cost | Prisma ₹20 per audio hour (≈ ₹106 for this run); everything else runs locally on CPU |
 
 Quick start, after the setup below: `uv sync`, then `uv run python -m curate all --src path/to/audio`.
@@ -63,7 +63,7 @@ Human audit and calibration:
 ```
 uv run python -m curate.gold sample --lang ta --n 60     # blind labelling page
 uv run python -m curate.gold calibrate --labels labels_ta.json
-uv run python -m curate.gold pairs --lang ta --n 30 --exclude labels_ta.json   # held-out A/B audit
+uv run python -m curate.gold pairs --lang ta --n 30 --band 0.15 0.5 --exclude labels_ta.json   # blind A/B audit of a band
 uv run python -m curate.gold score-pairs --labels labels_ta_pairs.json --key work/gold/ta_pairs/pairs.json
 ```
 

@@ -3,8 +3,8 @@
     python -m curate.gold sample --lang ta --n 60      # writes work/gold/ta/index.html
     (open the page, listen, label; it downloads labels_ta.json)
     python -m curate.gold calibrate --labels labels_ta.json
-    python -m curate.gold pairs --lang ta --n 30         # second audit: which transcript is right?
-    python -m curate.gold score-pairs --labels labels_ta_pairs.json
+    python -m curate.gold pairs --lang ta --n 30   # blind A/B: which transcript is right?
+    python -m curate.gold score-pairs --labels labels.json --key work/gold/ta_pairs/pairs.json
 
 Sampling is stratified across the agreement range, so the audit sees accepted, borderline and
 rejected segments alike. The page shows only the audio and the transcript that would ship:
@@ -202,6 +202,19 @@ def calibrate(work: Path, labels_path: Path, target: float) -> dict:
     return report
 
 
+def pair_candidate(r: dict, lang: str, lo: float, hi: float) -> bool:
+    """Would this segment ship if the accept threshold were raised to `hi`?
+
+    True for accepted segments, and for those held back by partial agreement alone: the set a
+    looser threshold would accept. Segments with any other doubt stay out, so an audit of a
+    looser band measures exactly what loosening would add."""
+    if r["language"] != lang or r["asr_cer"] is None:
+        return False
+    if not (lo < r["asr_cer"] <= hi or lo == 0 == r["asr_cer"]):
+        return False
+    return r["decision"] == "accept" or r["reasons"] == ["asr_partial_agreement"]
+
+
 def sample_pairs(
     work: Path,
     lang: str,
@@ -212,7 +225,7 @@ def sample_pairs(
     name: str = "pairs",
     seed: int = 11,
 ) -> Path:
-    """A held-out audit of the band a calibration loosened: fresh segments only.
+    """A held-out blind audit of one CER band: fresh segments only.
 
     The first audit showed Prisma's text, which can prime the listener. Here the listener sees
     both transcripts as A and B in a random order and picks the right one(s); which side is
@@ -221,11 +234,7 @@ def sample_pairs(
     pool = [
         r
         for r in read_jsonl(work / "validated.jsonl")
-        if r["language"] == lang
-        and r["decision"] == "accept"
-        and r["asr_cer"] is not None
-        and (lo < r["asr_cer"] <= hi or lo == 0 == r["asr_cer"])
-        and r["segment_id"] not in seen
+        if pair_candidate(r, lang, lo, hi) and r["segment_id"] not in seen
     ]
     rng = random.Random(seed)
     rng.shuffle(pool)
