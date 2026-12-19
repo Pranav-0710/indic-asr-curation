@@ -20,26 +20,39 @@ thousands of hours are in **[docs/DESIGN.md](docs/DESIGN.md)** ([PDF](docs/DESIG
 | Human audits | four Tamil audits, three of them blind A/B: they moved Tamil to a stricter threshold, where a fresh audit found 30 of 30 accepted transcripts right (95 % lower bound 89 %) ([§4.2](docs/DESIGN.md)) |
 | Cost | Prisma ₹20 per audio hour (≈ ₹106 for this run); everything else runs locally on CPU |
 
-## Try it in five steps
+## Run it: one command
 
-You need [uv](https://docs.astral.sh/uv/getting-started/installation/) and ffmpeg
-(Windows: `winget install astral-sh.uv Gyan.FFmpeg`; macOS: `brew install uv ffmpeg`;
-Linux: see the uv page, and `sudo apt install ffmpeg`). uv installs the right Python by itself.
+Download this repository (**Code → Download ZIP**, then unzip, or `git clone`), open a terminal
+in its folder and run:
+
+| Windows (PowerShell) | macOS / Linux |
+|---|---|
+| `powershell -ExecutionPolicy Bypass -File start.ps1` | `sh start.sh` |
+
+It installs what is missing (uv, which brings Python, and ffmpeg), then asks five things in
+plain language:
+
+1. **Two keys**, typed hidden and saved only in a local `.env`: a
+   [Hugging Face read token](https://huggingface.co/settings/tokens) and a Gnani Prisma API key.
+2. **Model access:** it opens three Hugging Face pages; click "accept" on each, once.
+3. **Setup check:** it tests everything and says exactly what to fix if something is missing.
+4. **Audio:** drag the folder, or `combined_audio.zip` itself, into the window.
+5. **Quick or full:** a quick run of 3 recordings (about 10 minutes) or all 82 (about 4 hours).
+
+When it finishes, the results page opens in your browser: every segment with its decision and
+reasons, both transcripts side by side, a play button, and filters by language, decision and
+reason. Run it again any time; it resumes where it stopped and never pays Prisma twice.
+
+<details><summary>The same, command by command</summary>
 
 ```
-git clone https://github.com/Pranav-0710/indic-asr-curation && cd indic-asr-curation
-cp .env.example .env                     # then paste a Hugging Face token and a Prisma key
-uv sync                                  # installs everything (first time: a few minutes)
-uv run python -m curate doctor           # checks the setup and says how to fix anything missing
-uv run python -m curate all --src path/to/combined_audio --limit 3
+uv sync
+uv run python -m curate doctor                       # setup check
+uv run python -m curate all --src combined_audio.zip --limit 3
+uv run python -m curate report --serve               # results page
 ```
 
-`--limit 3` runs three files end to end in about ten minutes; drop it to process the whole
-folder (about four hours on a laptop CPU). Then browse and listen to the result:
-
-```
-uv run python -m curate report --serve   # opens the results page in the browser
-```
+</details>
 
 Everything lands in `out/`: `manifest.jsonl` (one row per segment, including rejects),
 `audio/<lang>/*.wav`, `train/dev/test.jsonl`, `review_queue.csv`, `DATASET_CARD.md` and
@@ -47,7 +60,7 @@ Everything lands in `out/`: `manifest.jsonl` (one row per segment, including rej
 
 ![The six pipeline stages](docs/pipeline.svg)
 
-## Run
+## Run stage by stage
 
 Stage by stage, with a `.env` filled in from [`.env.example`](.env.example) (a Hugging Face
 token whose account accepted the terms of the three gated models listed there, and a Prisma key):
@@ -99,6 +112,7 @@ Tests: `uv run pytest` (decision logic, no audio or models needed). Lint: `uv ru
 | `curate/export.py` | dataset files, call-level splits, dataset card |
 | `curate/gold.py` | gold-set sampling, blind labelling pages (single and A/B), threshold calibration |
 | `curate/faults.py` | planted failures: recall of each check, without a human or an API |
+| `start.ps1`, `start.sh`, `curate/start.py` | one-command guided first run |
 | `curate/doctor.py` | setup check with a fix for each problem |
 | `curate/report.py` | the results page: filter, compare transcripts, listen |
 | `config.yaml` | every threshold, hashed into each manifest row |
