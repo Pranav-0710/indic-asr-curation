@@ -469,7 +469,7 @@ def faults_fig() -> str:
     body += text(
         0,
         h - 4,
-        f"Each failure planted in all {json.loads((ROOT / 'work' / 'faults.json').read_text(encoding='utf-8'))['accepted_segments']:,} accepted segments, one at a time; caught = no longer accepted.",
+        f"Planted one at a time in up to {json.loads((ROOT / 'work' / 'faults.json').read_text(encoding='utf-8'))['accepted_segments']:,} accepted segments (those long enough); caught = no longer accepted.",
         11,
         INK2,
     )

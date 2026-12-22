@@ -12,7 +12,8 @@ every decision explained · a ranked human-review queue for the rest
 ![Runs on CPU](https://img.shields.io/badge/runs%20on-CPU-555555)
 ![Languages](https://img.shields.io/badge/languages-kn%20·%20hi%20·%20bn%20·%20gu%20·%20ta-f59e0b)
 
-**[📄 Design document (4 pages)](docs/DESIGN.pdf)** ·
+**[📄 Full write-up (PDF)](docs/WRITEUP.pdf)** ·
+[Short design document (4 pages)](docs/DESIGN.pdf) ·
 **[🔬 Technical notes](docs/TECHNICAL_NOTES.md)** ·
 **[🚀 Run it](#-run-it-in-one-command)**
 

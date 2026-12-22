@@ -1,6 +1,7 @@
-"""Render docs/DESIGN.md to docs/DESIGN.pdf (Markdown -> HTML -> headless Edge/Chrome print).
+"""Render a docs/*.md file to PDF (Markdown -> HTML -> headless Edge/Chrome print).
 
-uv run python docs/build_pdf.py
+uv run python docs/build_pdf.py            # DESIGN.md -> DESIGN.pdf
+uv run python docs/build_pdf.py WRITEUP    # WRITEUP.md -> WRITEUP.pdf
 """
 
 from __future__ import annotations
@@ -21,14 +22,17 @@ BROWSERS = [
     "chromium",
 ]
 CSS = """
-@page { size: A4; margin: 15mm 16mm 15mm 16mm; }
+@page { size: A4; margin: 15mm 16mm 15mm 16mm;
+        @bottom-center { content: counter(page) " / " counter(pages); font-size: 8pt;
+                         font-family: "Segoe UI", sans-serif; color: #667; } }
 body { font-family: "Segoe UI", "Nirmala UI", "Noto Sans", sans-serif; font-size: 10pt;
        line-height: 1.45; color: #1b1b1f; }
 h1 { font-size: 18pt; margin: 0 0 4pt; }
 h2 { font-size: 14pt; margin: 16pt 0 6pt; color: #1e3a8a; border-bottom: 1px solid #ccd;
      padding-bottom: 2pt; break-after: avoid; }
 h3 { font-size: 11pt; margin: 10pt 0 3pt; break-after: avoid; }
-p, li { margin: 3pt 0; }
+p { margin: 5pt 0; }
+li { margin: 3pt 0; }
 ul, ol { padding-left: 16pt; margin: 3pt 0; }
 table { border-collapse: collapse; margin: 6pt 0; font-size: 9pt; width: 100%; }
 tr { break-inside: avoid; }
@@ -45,19 +49,20 @@ img { width: 100%; display: block; margin: 8pt 0 10pt; break-inside: avoid; }
 """
 
 
-def main() -> None:
+def main(name: str = "DESIGN") -> None:
     md = MarkdownIt("commonmark").enable("table")
-    body = md.render((HERE / "DESIGN.md").read_text(encoding="utf-8"))
-    html = HERE / "DESIGN.html"
+    body = md.render((HERE / f"{name}.md").read_text(encoding="utf-8"))
+    title = body.partition("<h1>")[2].partition("</h1>")[0] or name
+    html = HERE / f"{name}.html"
     html.write_text(
-        f'<!DOCTYPE html><html><head><meta charset="utf-8"><title>Design</title>'
+        f'<!DOCTYPE html><html><head><meta charset="utf-8"><title>{title}</title>'
         f"<style>{CSS}</style></head><body>{body}</body></html>",
         encoding="utf-8",
     )
     browser = next((b for b in BROWSERS if Path(b).exists() or shutil.which(b)), None)
     if browser is None:
-        sys.exit("no Edge/Chrome found; open docs/DESIGN.html and print to PDF")
-    pdf = HERE / "DESIGN.pdf"
+        sys.exit("no Edge/Chrome found; open the HTML file in docs/ and print to PDF")
+    pdf = HERE / f"{name}.pdf"
     subprocess.run(
         [
             browser,
@@ -75,4 +80,4 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    main(*sys.argv[1:2])
