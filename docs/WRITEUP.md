@@ -4,6 +4,8 @@
 
 *This document is the complete submission: it can be evaluated without opening anything else.*
 
+**▶ Optional:** [Watch the 3-minute explainer video](https://drive.google.com/file/d/1TYLLD4FX6llPCsPAZINBfNAsof_MQjwC/view) (captioned; no sign-in needed)
+
 ## 1. Summary
 
 The task is to turn unlabelled, multi-speaker, multilingual call audio into *(audio, text)* pairs
@@ -295,7 +297,8 @@ planted errors show what it catches, blind audits set the Tamil threshold, and w
 is stated plainly.
 
 ---
-**Optional: code and how to run it.** https://github.com/Pranav-0710/indic-asr-curation. Run
+**Optional: explainer video (2:47, captioned).** [https://drive.google.com/file/d/1TYLLD4FX6llPCsPAZINBfNAsof_MQjwC/view](https://drive.google.com/file/d/1TYLLD4FX6llPCsPAZINBfNAsof_MQjwC/view)<br>
+**Optional: code and how to run it.** [github.com/Pranav-0710/indic-asr-curation](https://github.com/Pranav-0710/indic-asr-curation). Run
 `start.ps1` (Windows) or `start.sh` (Mac/Linux). It installs what it needs, asks for a Gnani API key
 and a Hugging Face token, and opens a results page.
 
